@@ -117,11 +117,23 @@ void Backend::remove(const QString &id) {
 
 void Backend::refresh() {
     QVariantList apps;
-    for (const Library::Entry &entry : m_library.entries())
+    for (const Library::Entry &entry : m_library.entries()) {
         apps << QVariantMap{{"comment", entry.comment}, {"origin", entry.origin}, {"file", entry.file},
                             {"size", QLocale().formattedDataSize(QFileInfo(entry.file).size(), 0, QLocale::DataSizeSIFormat)},
                             {"installed", entry.installed.toLocalTime()}, {"updated", entry.updated.toLocalTime()}, {"id", entry.id}, {"name", entry.name}, {"version", entry.version},
                               {"icon", entry.icon.startsWith('/') ? QUrl::fromLocalFile(entry.icon).toString() : QString()}};
+        if (!entry.changed.isEmpty() && m_readAgain.value(entry.id) != entry.changed) {
+            m_readAgain.insert(entry.id, entry.changed);
+            QThreadPool::globalInstance()->start([self = QPointer(this), library = m_library, tool = m_unsquashfs, id = entry.id] {
+                if (!library.readAgain(id, tool))
+                    return;
+                QMetaObject::invokeMethod(qApp, [self] {
+                    if (self)
+                        self->refresh();
+                });
+            });
+        }
+    }
     // A new list would lose which app is selected.
     if (apps == m_apps)
         return;

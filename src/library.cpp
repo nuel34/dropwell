@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QLibrary>
 #include <QProcess>
 #include <QSaveFile>
 #include <QStandardPaths>
@@ -43,6 +44,13 @@ QHash<QString, QString> readEntry(const QString &path) {
     return values;
 }
 
+const QString stampKey = "X-Dropwell-Stamp";
+
+QString stampOf(const QString &file) {
+    const QFileInfo info(file);
+    return QString::number(info.size()) + '-' + QString::number(info.lastModified().toMSecsSinceEpoch());
+}
+
 } // namespace
 
 Library::Library(const QString &applications, const QString &data)
@@ -75,11 +83,13 @@ QList<Library::Entry> Library::entries() const {
         // Someone may have deleted the app in a file manager.
         if (file.isEmpty() || !QFileInfo::exists(file))
             continue;
+        const QString stamp = stampOf(file);
         found << Entry{info.completeBaseName().mid(prefix.size()), values.value("Name"),
                        values.value("X-AppImage-Version"), values.value("Icon"), file, values.value("Comment"),
                        values.value("X-Dropwell-Origin"),
                        QDateTime::fromString(values.value("X-Dropwell-Installed"), Qt::ISODate),
-                       QDateTime::fromString(values.value("X-Dropwell-Updated"), Qt::ISODate)};
+                       QDateTime::fromString(values.value("X-Dropwell-Updated"), Qt::ISODate),
+                       stamp == values.value(stampKey) ? QString() : stamp};
     }
     std::sort(found.begin(), found.end(), [](const Entry &a, const Entry &b) {
         return a.name.localeAwareCompare(b.name) < 0;
@@ -108,7 +118,8 @@ QString Library::install(const AppImage &app, bool oldFuseHere) const {
         || !QDir().mkpath(m_data + "/dropwell/icons"))
         return tr("The Applications folder can't be written to.");
 
-    if (QFileInfo(app.path) != QFileInfo(file)) {
+    const bool inPlace = QFileInfo(app.path) == QFileInfo(file);
+    if (!inPlace) {
         // Not ours, so not ours to replace.
         if (before != file && QFileInfo::exists(file))
             return tr("Another file with this name is already in Applications.");
@@ -126,6 +137,8 @@ QString Library::install(const AppImage &app, bool oldFuseHere) const {
             QFile::remove(part);
             return tr("The app could not be put into Applications.");
         }
+    } else if (!QFileInfo::exists(file)) {
+        return tr("This app is no longer there.");
     } else {
         QFile::setPermissions(file, QFile::permissions(file) | QFile::ExeOwner);
     }
@@ -159,14 +172,37 @@ QString Library::install(const AppImage &app, bool oldFuseHere) const {
     const QString now = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
     const QString first = replaces ? old.value("X-Dropwell-Installed") : QString();
     lines << "X-Dropwell-Installed=" + (first.isEmpty() ? now : first);
-    if (!first.isEmpty())
-        lines << "X-Dropwell-Updated=" + now;
+    const QString stamp = stampOf(file);
+    QString updated = first.isEmpty() ? QString() : now;
+    if (inPlace) {
+        // Then the app itself did it, and the file says when.
+        const bool changed = old.contains(stampKey) && old.value(stampKey) != stamp;
+        updated = changed ? QFileInfo(file).lastModified().toUTC().toString(Qt::ISODate) : old.value("X-Dropwell-Updated");
+    }
+    if (!updated.isEmpty())
+        lines << "X-Dropwell-Updated=" + updated;
+    lines << stampKey + '=' + stamp;
     lines << marker + '=' + escaped(file);
     QSaveFile out(entryPath(id));
     if (!out.open(QIODevice::WriteOnly) || out.write(lines.join('\n').toUtf8() + '\n') < 0 || !out.commit())
         return tr("The app is in Applications, but could not be added to the launcher.");
     refresh();
     return {};
+}
+
+bool Library::readAgain(const QString &id, const QString &unsquashfs) const {
+    const auto old = readEntry(entryPath(id));
+    AppImage app = AppImage::read(old.value(marker), unsquashfs);
+    // The app may be in the middle of writing it.
+    if (app.problem != AppImage::None || !app.described)
+        return false;
+    app.name = old.value("Name");
+    app.origin = old.value("X-Dropwell-Origin");
+    // Without a stamp it is from an older Dropwell, and needn't have changed.
+    if (app.version.isEmpty() && !old.contains(stampKey))
+        app.version = old.value("X-AppImage-Version");
+    QLibrary fuse("fuse", 2);
+    return install(app, fuse.load()).isEmpty();
 }
 
 QString Library::remove(const QString &id) const {

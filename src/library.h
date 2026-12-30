@@ -22,6 +22,9 @@ public:
         QString origin;
         QDateTime installed;
         QDateTime updated;
+        // Set when the file is another one than Dropwell put there, as after
+        // an app has updated itself. Tells one such file from the next.
+        QString changed;
     };
 
     // Tests pass folders of their own.
@@ -32,6 +35,8 @@ public:
     bool has(const AppImage &app) const;
     // These return what went wrong, or an empty text.
     QString install(const AppImage &app, bool oldFuseHere) const;
+    // Reads an app again that has changed. False when that isn't possible (yet).
+    bool readAgain(const QString &id, const QString &unsquashfs) const;
     QString remove(const QString &id) const;
     bool open(const QString &id) const;
 
