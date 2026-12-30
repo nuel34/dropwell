@@ -17,7 +17,9 @@ public:
         QString name;
         QString version;
         QString icon; // a file, or empty
-        QString file;
+        QString file;   // the program
+        QString folder; // where it lives, for apps that are more than one file
+        qint64 size = 0;
         QString comment;
         QString origin;
         QDateTime installed;
@@ -43,6 +45,8 @@ public:
     static QString idFor(const QString &name);
 
 private:
+    QString installFolder(const AppImage &app, const QString &id, const QString &before, QString *program) const;
+    bool isOurFolder(const QString &folder) const;
     QString entryPath(const QString &id) const;
     void refresh() const;
 

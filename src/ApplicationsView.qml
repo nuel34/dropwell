@@ -34,7 +34,7 @@ Item {
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
         opacity: 0.65
-        text: qsTr("No apps yet. Drop an AppImage here, or open one in your file manager.")
+        text: qsTr("No apps yet. Drop an AppImage or an archive with an app here.")
     }
 
     GridView {

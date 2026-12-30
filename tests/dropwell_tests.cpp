@@ -1,3 +1,4 @@
+#include <QBuffer>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
@@ -22,7 +23,9 @@
 #include <QtEndian>
 #include <QtTest>
 
+#include "archive.h"
 #include "backend.h"
+#include "parts.h"
 #include "theme.h"
 #include "translator.h"
 #include "updates.h"
@@ -230,6 +233,42 @@ QString appImage(const QTemporaryDir &dir, const QString &name, const QByteArray
     return dir.filePath(name);
 }
 
+// The trash of a test, never the user's.
+class OwnData {
+public:
+    explicit OwnData(const QString &folder) : m_before(qgetenv("XDG_DATA_HOME")) { qputenv("XDG_DATA_HOME", folder.toUtf8()); }
+    ~OwnData() { m_before.isNull() ? qunsetenv("XDG_DATA_HOME") : qputenv("XDG_DATA_HOME", m_before); }
+
+private:
+    QByteArray m_before;
+};
+
+// Packs files, by path, into a .tar.gz. Those that start as a program does are
+// made executable.
+QString pack(const QTemporaryDir &dir, const QString &name, const QMap<QString, QByteArray> &files) {
+    const QString inside = dir.filePath("pack");
+    QDir(inside).removeRecursively();
+    for (auto it = files.begin(); it != files.end(); ++it) {
+        const QString path = inside + '/' + it.key();
+        QDir().mkpath(QFileInfo(path).path());
+        write(path, it.value());
+        if (it->startsWith("\x7f" "ELF") || it->startsWith("#!"))
+            QFile::setPermissions(path, QFile::permissions(path) | QFile::ExeOwner);
+    }
+    if (QProcess::execute("tar", {"-czf", dir.filePath(name), "-C", inside, "."}) != 0)
+        qFatal("tar is needed for the tests");
+    return dir.filePath(name);
+}
+
+QByteArray png(int width) {
+    QByteArray data;
+    QBuffer buffer(&data);
+    QImage image(width, width, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    image.save(&buffer, "PNG");
+    return data;
+}
+
 QByteArray bytes(const QString &path) {
     QFile file(path);
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
@@ -393,7 +432,7 @@ private slots:
     void refusesWhatIsNoApp() {
         QTemporaryDir dir;
         QVERIFY(write(dir.filePath("a.AppImage"), "#!/bin/sh\necho no\n"));
-        QCOMPARE(AppImage::read(dir.filePath("a.AppImage")).problem, AppImage::NotAnAppImage);
+        QCOMPARE(AppImage::read(dir.filePath("a.AppImage")).problem, AppImage::NotAnApp);
         QCOMPARE(AppImage::read(dir.filePath("missing")).problem, AppImage::NotFound);
         QByteArray other = program();
         other[18] = 8; // a MIPS processor
@@ -740,6 +779,180 @@ private slots:
         QCOMPARE(after.installed, before.installed);
         QVERIFY(after.updated.isValid());
         QVERIFY(bytes(after.file) == newer);
+    }
+
+    void readsArchives_data() {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<QMap<QString, QByteArray>>("files");
+        QTest::addColumn<int>("problem");
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QString>("program");
+        QTest::addColumn<QString>("version");
+        QTest::addColumn<int>("icon");
+        using Files = QMap<QString, QByteArray>;
+        const QByteArray elf = program();
+        QTest::newRow("launcher file") << "pen-linux-x86_64.tar.gz" << Files{
+            {"pen.app/bin/pen", elf}, {"pen.app/libexec/pen-editor", elf}, {"pen.app/lib/libpen.so.1", elf},
+            {"pen.app/share/applications/dev.pen.desktop", "[Desktop Entry]\nName=Pen\nExec=pen --new %U\nIcon=pen\n"},
+            {"pen.app/share/icons/hicolor/64x64/apps/pen.png", png(64)},
+            {"pen.app/share/icons/hicolor/512x512/apps/pen.png", png(512)},
+            {"pen.app/share/icons/hicolor/1024x1024/apps/other.png", png(1024)}} << 0 << "Pen" << "bin/pen" << "" << 512;
+        QTest::newRow("like Firefox") << "fox-1.tar.gz" << Files{
+            {"fox/fox", elf}, {"fox/fox-bin", elf}, {"fox/updater", elf}, {"fox/icons/updater.png", png(300)},
+            {"fox/application.ini", "[App]\nName=Fox\nRemotingName=fox\nVersion=162.0.2\n[Gecko]\nName=No\n"},
+            {"fox/browser/chrome/icons/default/default128.png", png(128)}} << 0 << "Fox" << "fox" << "162.0.2" << 128;
+        QTest::newRow("like VS Code") << "coder-17.tar.gz" << Files{
+            {"Coder-linux-x64/coder", elf}, {"Coder-linux-x64/bin/coder", "#!/bin/sh\n"}, {"Coder-linux-x64/crash", elf},
+            {"Coder-linux-x64/resources/app/extensions/a/resources/app/product.json", "{}"},
+            {"Coder-linux-x64/resources/app/product.json", R"({"nameLong":"Coder Studio","applicationName":"coder","version":"1.5"})"},
+            {"Coder-linux-x64/resources/app/resources/linux/code.png", png(256)}} << 0 << "Coder Studio" << "coder" << "1.5" << 256;
+        QTest::newRow("only programs") << "setup-linux-x64-7.6.0.tar.gz" << Files{
+            {"Chatter/Chatter", elf}, {"Chatter/Updater", elf}, {"Chatter/Helpers/Helper", elf}} << 0 << "Chatter" << "Chatter" << "7.6.0" << 0;
+        QTest::newRow("no folder") << "tool-2.1.tar.gz" << Files{{"tool", elf}, {"README", "x"}} << 0 << "tool" << "tool" << "2.1" << 0;
+        QTest::newRow("source code") << "hello-2.12.tar.gz" << Files{
+            {"hello-2.12/configure", "#!/bin/sh\n"}, {"hello-2.12/hello.c", "int"}} << int(AppImage::SourceCode) << "" << "" << "" << 0;
+        QTest::newRow("unclear") << "things.tar.gz" << Files{{"things/one", elf}, {"things/two", elf}} << int(AppImage::Unclear)
+                                 << "" << "" << "" << 0;
+        QTest::newRow("documents") << "photos.tar.gz" << Files{{"photos/a.png", png(9)}} << int(AppImage::Unclear) << "" << "" << "" << 0;
+        QTest::newRow("Arch package") << "a.pkg.tar.gz" << Files{{".PKGINFO", "x"}, {"usr/bin/a", elf}}
+                                      << int(AppImage::SystemPackage) << "" << "" << "" << 0;
+    }
+
+    void readsArchives() {
+        QFETCH(QString, file);
+        QFETCH(int, problem);
+        using Files = QMap<QString, QByteArray>;
+        QFETCH(Files, files);
+        QTemporaryDir dir;
+        const AppImage app = AppImage::read(pack(dir, file, files));
+        QCOMPARE(int(app.problem), problem);
+        if (problem != 0)
+            return;
+        QTEST(app.name, "name");
+        QTEST(app.program, "program");
+        QTEST(app.version, "version");
+        QTEST(QImage::fromData(app.icon).width(), "icon");
+    }
+
+    void refusesABrokenArchive() {
+        QTemporaryDir dir;
+        const QByteArray whole = bytes(pack(dir, "a.tar.gz", {{"a/a", program() + noise(50000, 1)}}));
+        QVERIFY(write(dir.filePath("half.tar.gz"), whole.left(whole.size() / 2)));
+        QCOMPARE(AppImage::read(dir.filePath("half.tar.gz")).problem, AppImage::Unreadable);
+    }
+
+    void installsAnArchive() {
+        QTemporaryDir dir;
+        const OwnData own(dir.filePath("data"));
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        const auto make = [&](const QByteArray &version) {
+            return pack(dir, "fox.tar.gz", {{"fox/fox", program()}, {"fox/lib/data", version},
+                {"fox/application.ini", "[App]\nName=Fox\nRemotingName=fox\nVersion=" + version + "\n"}});
+        };
+        QCOMPARE(library.install(AppImage::read(make("1.0")), true), QString());
+        const Library::Entry entry = library.entries().first();
+        const QString folder = dir.filePath("Applications/Fox");
+        QCOMPARE(entry.folder, folder);
+        QCOMPARE(entry.file, folder + "/fox");
+        QVERIFY(entry.size > 0);
+        QVERIFY(QFileInfo(entry.file).isExecutable());
+        QCOMPARE(bytes(folder + "/lib/data"), QByteArray("1.0"));
+
+        // It updates itself, as Firefox does.
+        QVERIFY(write(folder + "/application.ini", "[App]\nName=Fox\nRemotingName=fox\nVersion=1.5\n"));
+        QVERIFY(write(folder + "/fox", program() + "newer"));
+        QVERIFY(!library.entries().first().changed.isEmpty());
+        QVERIFY(library.readAgain("fox", "unsquashfs"));
+        QCOMPARE(library.entries().first().version, QString("1.5"));
+        QCOMPARE(library.entries().first().folder, folder);
+
+        // The old version, with what the user kept in it, is in the trash.
+        QVERIFY(write(folder + "/my notes", "mine"));
+        QCOMPARE(library.install(AppImage::read(make("2.0")), true), QString());
+        QCOMPARE(library.entries().size(), 1);
+        QCOMPARE(library.entries().first().version, QString("2.0"));
+        QCOMPARE(bytes(dir.filePath("data/Trash/files/Fox/my notes")), QByteArray("mine"));
+        QCOMPARE(QDir(library.folder()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot), QStringList{"Fox"});
+
+        // An entry that was tampered with can't send anything else to the trash.
+        const QString path = dir.filePath("data/applications/dropwell-fox.desktop");
+        const QByteArray good = bytes(path);
+        QVERIFY(QDir().mkpath(dir.filePath("Documents")));
+        for (const QString &other : {dir.filePath("Documents"), library.folder(), library.folder() + "/Fox/lib",
+                                     library.folder() + "/../Documents"}) {
+            QVERIFY(write(path, QByteArray(good).replace("X-Dropwell-Folder=" + folder.toUtf8(), "X-Dropwell-Folder=" + other.toUtf8())));
+            QVERIFY(!library.remove("fox").isEmpty());
+            QVERIFY(QFileInfo::exists(other));
+        }
+        QVERIFY(write(path, good));
+        QCOMPARE(library.remove("fox"), QString());
+        QVERIFY(!QFileInfo::exists(folder));
+        QVERIFY(library.entries().isEmpty());
+    }
+
+    void changesFromOneKindToTheOther() {
+        QTemporaryDir dir;
+        const OwnData own(dir.filePath("data"));
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        const QString image = appImage(dir, "Notes.AppImage");
+        const QString packed = pack(dir, "notes.tar.gz", {{"n/n", program()},
+            {"n/n.desktop", "[Desktop Entry]\nName=Field Notes\nExec=n\n"}});
+        for (const QString &path : {image, packed, image}) {
+            QCOMPARE(library.install(AppImage::read(path), true), QString());
+            QCOMPARE(library.entries().size(), 1);
+            QCOMPARE(library.entries().first().folder.isEmpty(), path == image);
+            QCOMPARE(QDir(library.folder()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot).size(), 1);
+        }
+    }
+
+    void keepsArchivesInsideTheirFolder() {
+        QTemporaryDir dir;
+        const OwnData own(dir.filePath("data"));
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        const QString inside = dir.filePath("pack");
+        pack(dir, "x.tar.gz", {{"a/a", program()}, {"a/b", program()}});
+        // A file outside the folder, and one through a link that leads out.
+        QCOMPARE(QProcess::execute("tar", {"-czPf", dir.filePath("bad.tar.gz"), "-C", inside, "a/a", "--transform",
+                                           "s|a/b|../../../escaped|", "a/b"}), 0);
+        QVERIFY(QFile::link(dir.path(), inside + "/a/way"));
+        library.install(AppImage::read(dir.filePath("bad.tar.gz")), true);
+        QVERIFY(!QFileInfo::exists(dir.filePath("escaped")));
+        QVERIFY(!QFileInfo::exists(dir.filePath("../escaped")));
+        QVERIFY(QDir(library.folder()).entryList(QDir::Hidden | QDir::Dirs | QDir::NoDotAndDotDot).filter(".part").isEmpty());
+        // The program itself may not be a link to one of the system's.
+        QVERIFY(QFile::remove(inside + "/a/a") && QFile::remove(inside + "/a/b"));
+        QVERIFY(QFile::link("/bin/sh", inside + "/a/a"));
+        QCOMPARE(QProcess::execute("tar", {"-czf", dir.filePath("link.tar.gz"), "-C", inside, "a"}), 0);
+        QCOMPARE(AppImage::read(dir.filePath("link.tar.gz")).problem, AppImage::Unclear);
+    }
+
+    void installsRealArchives() {
+        // "file=name=program=version", separated by semicolons.
+        const QStringList apps = qEnvironmentVariable("DROPWELL_REAL_ARCHIVES").split(';', Qt::SkipEmptyParts);
+        if (apps.isEmpty())
+            QSKIP("DROPWELL_REAL_ARCHIVES names no files");
+        for (const QString &one : apps) {
+            const QStringList part = one.split('=');
+            QTemporaryDir dir;
+            const OwnData own(dir.filePath("data"));
+            const Library library(dir.filePath("Applications"), dir.filePath("data"));
+            QElapsedTimer timer;
+            timer.start();
+            const AppImage app = AppImage::read(part[0]);
+            const qint64 read = timer.restart();
+            QCOMPARE(app.problem, AppImage::None);
+            QCOMPARE(library.install(app, true), QString());
+            qInfo() << app.name << app.program << app.version << "picture" << app.iconSuffix << parts::widthOf(app.icon)
+                    << app.arguments << app.windowClass << app.size / 1000000 << "MB, read" << read << "ms, installed" << timer.elapsed();
+            QCOMPARE(app.name, part[1]);
+            QCOMPARE(app.program, part[2]);
+            if (!part.value(3).isEmpty())
+                QCOMPARE(app.version, part[3]);
+            QVERIFY(archive::isProgram(library.entries().first().file));
+            QVERIFY(library.readAgain(Library::idFor(app.name), "unsquashfs"));
+            QCOMPARE(library.remove(Library::idFor(app.name)), QString());
+            QVERIFY(QDir(library.folder()).isEmpty());
+        }
     }
 
     void leavesOtherFilesAlone() {

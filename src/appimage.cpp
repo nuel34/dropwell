@@ -1,5 +1,8 @@
 #include "appimage.h"
 
+#include "archive.h"
+#include "parts.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -12,10 +15,9 @@
 #include <sys/resource.h>
 #include <sys/xattr.h>
 
-namespace {
+using namespace parts;
 
-constexpr qint64 largestText = 64 * 1024;
-constexpr qint64 largestIcon = 4 * 1024 * 1024;
+namespace {
 
 // The files are packed right behind the program that unpacks them, which ends
 // with its table of sections.
@@ -43,17 +45,6 @@ Program readProgram(QFile &file) {
     return program;
 }
 
-bool runsHere(quint16 machine) {
-#if defined(__x86_64__)
-    return machine == 62 || machine == 3;
-#elif defined(__aarch64__)
-    return machine == 183;
-#else
-    Q_UNUSED(machine)
-    return true;
-#endif
-}
-
 bool unpack(const QString &tool, const QString &file, qint64 offset, const QString &folder, const QStringList &names) {
     QProcess process;
     // A file made to fill the disk stops here instead.
@@ -74,6 +65,30 @@ bool unpack(const QString &tool, const QString &file, qint64 offset, const QStri
     return true;
 }
 
+QString nameFromFile(const QString &path) {
+    return cleanName(QFileInfo(path).completeBaseName());
+}
+QString originOf(const QString &path) {
+    QByteArray value(4096, 0);
+    const auto length = getxattr(QFile::encodeName(path).constData(), "user.xdg.origin.url", value.data(), value.size());
+    return length > 0 ? QUrl(QString::fromUtf8(value.left(length))).host() : QString();
+}
+
+} // namespace
+
+namespace parts {
+
+bool runsHere(quint16 machine) {
+#if defined(__x86_64__)
+    return machine == 62 || machine == 3;
+#elif defined(__aarch64__)
+    return machine == 183;
+#else
+    Q_UNUSED(machine)
+    return true;
+#endif
+}
+
 // Only what is a plain file inside the folder: a link, or a folder on the way
 // that is one, could point at the user's own files.
 QByteArray contents(const QString &folder, const QString &path, qint64 limit) {
@@ -86,27 +101,12 @@ QByteArray contents(const QString &folder, const QString &path, qint64 limit) {
     return file.readAll();
 }
 
-QString plain(const QString &text, int longest = 200) {
+QString plain(const QString &text, int longest) {
     QString clean;
     for (const QChar c : text)
         if (c.isPrint())
             clean += c;
     return clean.trimmed().left(longest);
-}
-
-QString nameFromFile(const QString &path) {
-    QString name = QFileInfo(path).completeBaseName();
-    // "Obsidian-1.8.4-x86_64" and "krita_5.2_amd64" hold more than the name.
-    static const QRegularExpression rest("[-_. ]v?(\\d+(\\.\\d+)+.*|x86[-_]64.*|amd64.*|aarch64.*|arm64.*|linux.*)$",
-                                         QRegularExpression::CaseInsensitiveOption);
-    name.remove(rest);
-    return plain(name.isEmpty() ? QFileInfo(path).completeBaseName() : name, 80);
-}
-
-QString originOf(const QString &path) {
-    QByteArray value(4096, 0);
-    const auto length = getxattr(QFile::encodeName(path).constData(), "user.xdg.origin.url", value.data(), value.size());
-    return length > 0 ? QUrl(QString::fromUtf8(value.left(length))).host() : QString();
 }
 
 void describe(AppImage &app, const QString &entry) {
@@ -138,6 +138,9 @@ void describe(AppImage &app, const QString &entry) {
         } else if (key == "StartupWMClass")
             app.windowClass = value;
         else if (key == "Exec") {
+            static const QRegularExpression first("^\\s*(?:\"([^\"]+)\"|(\\S+))");
+            const auto word = first.match(value);
+            app.program = (word.captured(1) + word.captured(2)).section('/', -1);
             // The program itself is replaced, so only what it is given matters.
             for (const QString &word : value.split(' ', Qt::SkipEmptyParts).mid(1)) {
                 static const QRegularExpression known("^(%[fFuU]|--?[A-Za-z0-9][-A-Za-z0-9=_,.]*)$");
@@ -162,7 +165,15 @@ int widthOf(const QByteArray &icon) {
     return kind == "png" && icon.size() > 24 ? qFromBigEndian<qint32>(icon.constData() + 16) : 0;
 }
 
-} // namespace
+QString cleanName(QString name) {
+    static const QRegularExpression rest("[-_. ]v?(\\d+(\\.\\d+)+.*|x86[-_]64.*|amd64.*|aarch64.*|arm64.*|linux.*)$",
+                                         QRegularExpression::CaseInsensitiveOption);
+    const QString whole = name;
+    name.remove(rest);
+    return plain(name.isEmpty() ? whole : name, 80);
+}
+
+} // namespace parts
 
 // It stands in a section of the program of its own.
 QString AppImage::updateAddress(const QString &path) {
@@ -213,9 +224,19 @@ AppImage AppImage::read(const QString &path, const QString &unsquashfs) {
         app.problem = NotFound;
         return app;
     }
+    const QByteArray first = file.peek(16);
+    if (archive::isArchive(first)) {
+        AppImage found = archive::read(path);
+        found.origin = app.origin;
+        return found;
+    }
+    if (first.startsWith("!<arch>\ndebian") || first.startsWith("\xed\xab\xee\xdb")) {
+        app.problem = SystemPackage;
+        return app;
+    }
     const Program program = readProgram(file);
     if (!program.valid) {
-        app.problem = NotAnAppImage;
+        app.problem = NotAnApp;
         return app;
     }
     if (!runsHere(program.machine)) {

@@ -19,13 +19,13 @@ jobs:
         include:
           - name: Arch
             image: archlinux:latest
-            install: pacman -Syu --noconfirm --needed base-devel cmake qt6-base qt6-declarative qt6-svg squashfs-tools desktop-file-utils ttf-dejavu curl
+            install: pacman -Syu --noconfirm --needed base-devel cmake qt6-base qt6-declarative qt6-svg squashfs-tools desktop-file-utils ttf-dejavu curl tar xz gzip
           - name: Fedora
             image: fedora:latest
-            install: dnf install -y gcc-c++ cmake qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg squashfs-tools desktop-file-utils dejavu-sans-fonts curl util-linux
+            install: dnf install -y gcc-c++ cmake qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg squashfs-tools desktop-file-utils dejavu-sans-fonts curl util-linux tar xz gzip
           - name: Debian
             image: debian:stable
-            install: apt-get update && apt-get install -y g++ cmake qt6-base-dev qt6-declarative-dev qt6-svg-plugins qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-shapes qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtqml-workerscript squashfs-tools desktop-file-utils fonts-dejavu-core curl
+            install: apt-get update && apt-get install -y g++ cmake qt6-base-dev qt6-declarative-dev qt6-svg-plugins qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-shapes qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtqml-workerscript squashfs-tools desktop-file-utils fonts-dejavu-core curl tar xz-utils
     defaults:
       run:
         shell: bash
@@ -52,6 +52,19 @@ jobs:
           left=$(curl -fsSL https://api.github.com/rate_limit | grep -m1 -o '"remaining": *[0-9]*' | grep -o '[0-9]*$')
           if [[ $left -lt 3 ]]; then echo "::warning::GitHub answers no more questions for now, so this was not tested"; exit 0; fi
           su tester -c 'LANG=C.UTF-8 QT_QPA_PLATFORM=offscreen DROPWELL_LIVE_APP=/apps/nvim-old.AppImage=/apps/nvim-new.AppImage build/dropwell_tests updatesARealApp'
+      - name: Install real archives
+        if: matrix.name != 'Debian'
+        run: |
+          mkdir /archives; cd /archives
+          curl -fsSL -o firefox.tar.xz 'https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US' &
+          curl -fsSL -o thunderbird.tar.xz 'https://download.mozilla.org/?product=thunderbird-latest-ssl&os=linux64&lang=en-US' &
+          curl -fsSL -o telegram.tar.xz https://telegram.org/dl/desktop/linux &
+          curl -fsSL -o zed.tar.gz https://github.com/zed-industries/zed/releases/latest/download/zed-linux-x86_64.tar.gz &
+          curl -fsSL -o sublime.tar.xz https://download.sublimetext.com/sublime_text_build_4200_x64.tar.xz &
+          curl -fsSL -o blender.tar.xz https://download.blender.org/release/Blender4.5/blender-4.5.0-linux-x64.tar.xz &
+          wait; ls -l; cd "$GITHUB_WORKSPACE"
+          A=/archives
+          su tester -c "LANG=C.UTF-8 QT_QPA_PLATFORM=offscreen DROPWELL_REAL_ARCHIVES='$A/firefox.tar.xz=Firefox=firefox;$A/thunderbird.tar.xz=Thunderbird=thunderbird;$A/telegram.tar.xz=Telegram=Telegram;$A/zed.tar.gz=Zed=bin/zed;$A/sublime.tar.xz=Sublime Text=sublime_text;$A/blender.tar.xz=Blender=blender=4.5.0' build/dropwell_tests installsRealArchives"
       - name: Install and remove
         run: |
           su - tester -c "cd '$PWD' && ./install.sh && test -x ~/.local/bin/dropwell && desktop-file-validate ~/.local/share/applications/dropwell.desktop && ./install.sh --remove && ! test -e ~/.local/bin/dropwell"

@@ -4,13 +4,15 @@
 #include <QString>
 #include <QStringList>
 
-// What an AppImage says about itself. It is read out of the file, and the
+// What an app that isn't installed yet says about itself. It is read out of the file, and the
 // file is never run for it: nobody has agreed to that yet.
 struct AppImage {
-    enum Problem { None, NotFound, NotAnAppImage, OtherProcessor };
+    enum Problem { None, NotFound, NotAnApp, OtherProcessor, SourceCode, SystemPackage, Unclear, Unreadable };
 
     Problem problem = None;
     QString path;
+    bool folder = false; // an app that comes as a folder in an archive
+    QString program;     // what starts it, inside that folder
     qint64 size = 0;
     QString name;
     QString comment;
@@ -29,5 +31,6 @@ struct AppImage {
 
     // Where its maker says newer versions are, or nothing.
     static QString updateAddress(const QString &path);
+    // Any kind of file: what it is shows in the problem.
     static AppImage read(const QString &path, const QString &unsquashfs = "unsquashfs");
 };

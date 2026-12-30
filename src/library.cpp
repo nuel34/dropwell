@@ -1,5 +1,7 @@
 #include "library.h"
 
+#include "archive.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -7,6 +9,7 @@
 #include <QProcess>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QStorageInfo>
 
 #include <algorithm>
 #include <cstdio>
@@ -44,6 +47,8 @@ QHash<QString, QString> readEntry(const QString &path) {
     return values;
 }
 
+const QString folderKey = "X-Dropwell-Folder";
+const QString sizeKey = "X-Dropwell-Size";
 const QString stampKey = "X-Dropwell-Stamp";
 
 QString stampOf(const QString &file) {
@@ -85,7 +90,8 @@ QList<Library::Entry> Library::entries() const {
             continue;
         const QString stamp = stampOf(file);
         found << Entry{info.completeBaseName().mid(prefix.size()), values.value("Name"),
-                       values.value("X-AppImage-Version"), values.value("Icon"), file, values.value("Comment"),
+                       values.value("X-AppImage-Version"), values.value("Icon"), file, values.value(folderKey),
+                       values.contains(sizeKey) ? values.value(sizeKey).toLongLong() : QFileInfo(file).size(), values.value("Comment"),
                        values.value("X-Dropwell-Origin"),
                        QDateTime::fromString(values.value("X-Dropwell-Installed"), Qt::ISODate),
                        QDateTime::fromString(values.value("X-Dropwell-Updated"), Qt::ISODate),
@@ -101,13 +107,66 @@ bool Library::has(const AppImage &app) const {
     return QFileInfo::exists(readEntry(entryPath(idFor(app.name))).value(marker));
 }
 
+// The entries are plain files that anything can change, and this decides what
+// is moved to the trash.
+bool Library::isOurFolder(const QString &folder) const {
+    const QFileInfo info(folder);
+    return info.isDir() && !info.isSymLink() && !info.fileName().startsWith('.')
+        && info.canonicalPath() == QFileInfo(m_applications).canonicalFilePath();
+}
+
+// Unpacks beside its place first, so that an old version stays whole until the
+// new one is.
+QString Library::installFolder(const AppImage &app, const QString &id, const QString &before, QString *program) const {
+    if (QStorageInfo(m_applications).bytesAvailable() < app.size + app.size / 10)
+        return tr("There isn't enough space for this app.");
+    const QString part = m_applications + "/." + id + ".part";
+    QDir(part).removeRecursively();
+    const auto fail = [&](const QString &problem) {
+        QDir(part).removeRecursively();
+        return problem;
+    };
+    if (!QDir().mkpath(part) || !archive::unpack(app.path, part))
+        return fail(tr("The app could not be unpacked."));
+    // Most archives hold one folder with everything in it.
+    QString inside = part;
+    const QFileInfoList tops = QDir(part).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+    if (tops.size() == 1 && tops.first().isDir() && !tops.first().isSymLink())
+        inside = tops.first().filePath();
+    const QFileInfo start(inside + '/' + app.program);
+    if (!start.canonicalFilePath().startsWith(QFileInfo(inside).canonicalFilePath() + '/'))
+        return fail(tr("The app could not be unpacked."));
+    if (!archive::isProgram(start.filePath()))
+        return fail(tr("This app was made for another kind of processor."));
+
+    QString folder = before;
+    if (folder.isEmpty()) {
+        QString name = app.name;
+        name.replace('/', '-');
+        while (name.startsWith('.'))
+            name.remove(0, 1);
+        folder = QDir(m_applications).absoluteFilePath(name.isEmpty() ? id : name);
+        if (QFileInfo::exists(folder))
+            return fail(tr("Another file with this name is already in Applications."));
+    } else if (!QFile::moveToTrash(folder)) {
+        // Some apps keep documents beside the program, so it isn't deleted.
+        return fail(tr("The old version could not be moved to the trash."));
+    }
+    if (!QDir().rename(inside, folder))
+        return fail(tr("The app could not be put into Applications."));
+    QDir(part).removeRecursively();
+    *program = folder + '/' + app.program;
+    return {};
+}
+
 QString Library::install(const AppImage &app, bool oldFuseHere) const {
     const QString id = idFor(app.name);
     const auto old = readEntry(entryPath(id));
     const QString before = old.value(marker);
     const bool replaces = !before.isEmpty() && QFileInfo::exists(before);
     QString file = before;
-    if (file.isEmpty() || QFileInfo(file).path() != QFileInfo(m_applications).absoluteFilePath()) {
+    const QString oldFolder = isOurFolder(old.value(folderKey)) ? old.value(folderKey) : QString();
+    if (file.isEmpty() || !oldFolder.isEmpty() || QFileInfo(file).path() != QFileInfo(m_applications).absoluteFilePath()) {
         QString name = app.name;
         name.replace('/', '-');
         while (name.startsWith('.'))
@@ -118,8 +177,19 @@ QString Library::install(const AppImage &app, bool oldFuseHere) const {
         || !QDir().mkpath(m_data + "/dropwell/icons"))
         return tr("The Applications folder can't be written to.");
 
-    const bool inPlace = QFileInfo(app.path) == QFileInfo(file);
-    if (!inPlace) {
+    const bool inPlace = app.folder ? !oldFolder.isEmpty() && app.path == oldFolder : QFileInfo(app.path) == QFileInfo(file);
+    QString folder;
+    if (app.folder) {
+        file = oldFolder + '/' + app.program;
+        if (!inPlace) {
+            const QString problem = installFolder(app, id, oldFolder, &file);
+            if (!problem.isEmpty())
+                return problem;
+        } else if (!QFileInfo(file).isExecutable()) {
+            return tr("This app is no longer there.");
+        }
+        folder = file.chopped(app.program.size() + 1);
+    } else if (!inPlace) {
         // Not ours, so not ours to replace.
         if (before != file && QFileInfo::exists(file))
             return tr("Another file with this name is already in Applications.");
@@ -141,6 +211,14 @@ QString Library::install(const AppImage &app, bool oldFuseHere) const {
         return tr("This app is no longer there.");
     } else {
         QFile::setPermissions(file, QFile::permissions(file) | QFile::ExeOwner);
+    }
+
+    // An app can change from one kind to the other.
+    if (replaces && !inPlace) {
+        if (!oldFolder.isEmpty() && !app.folder)
+            QFile::moveToTrash(oldFolder);
+        else if (oldFolder.isEmpty() && app.folder && QFileInfo(before).path() == QFileInfo(m_applications).absoluteFilePath())
+            QFile::moveToTrash(before);
     }
 
     QString icon = "application-x-executable";
@@ -181,6 +259,8 @@ QString Library::install(const AppImage &app, bool oldFuseHere) const {
     }
     if (!updated.isEmpty())
         lines << "X-Dropwell-Updated=" + updated;
+    if (app.folder)
+        lines << folderKey + '=' + escaped(folder) << sizeKey + '=' + QString::number(app.size);
     lines << stampKey + '=' + stamp;
     lines << marker + '=' + escaped(file);
     QSaveFile out(entryPath(id));
@@ -192,7 +272,8 @@ QString Library::install(const AppImage &app, bool oldFuseHere) const {
 
 bool Library::readAgain(const QString &id, const QString &unsquashfs) const {
     const auto old = readEntry(entryPath(id));
-    AppImage app = AppImage::read(old.value(marker), unsquashfs);
+    const QString folder = old.value(folderKey);
+    AppImage app = folder.isEmpty() ? AppImage::read(old.value(marker), unsquashfs) : archive::readFolder(folder);
     // The app may be in the middle of writing it.
     if (app.problem != AppImage::None || !app.described)
         return false;
@@ -210,7 +291,10 @@ QString Library::remove(const QString &id) const {
     const QString file = values.value(marker);
     if (file.isEmpty())
         return tr("This app is no longer there.");
-    if (QFileInfo::exists(file) && !QFile::moveToTrash(file))
+    const QString folder = values.value(folderKey);
+    if (!folder.isEmpty() && !isOurFolder(folder))
+        return tr("The app could not be moved to the trash.");
+    if (QFileInfo::exists(file) && !QFile::moveToTrash(folder.isEmpty() ? file : folder))
         return tr("The app could not be moved to the trash.");
     QFile::remove(entryPath(id));
     if (values.value("Icon").startsWith(m_data + "/dropwell/icons/"))

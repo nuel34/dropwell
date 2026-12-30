@@ -17,16 +17,17 @@ installed.
 - Shows where the file was downloaded from, when your browser noted it, and never runs an
   app before you open it
 
-Dropwell installs AppImages only. Packages such as `.deb` and `.rpm` belong to your
+Apps that come as a folder in an archive, such as `.tar.xz` or `.tar.gz`, work too when
+Dropwell can tell which file starts the app. Packages such as `.deb` and `.rpm` belong to your
 distribution's own software manager.
 
 ## 1. Install the requirements
 
 | Distribution | Command |
 |---|---|
-| Arch | `sudo pacman -S --needed base-devel cmake qt6-base qt6-declarative qt6-svg squashfs-tools` |
-| Fedora | `sudo dnf install gcc-c++ cmake qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg squashfs-tools` |
-| Debian | `sudo apt install g++ cmake qt6-base-dev qt6-declarative-dev qt6-svg-plugins qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-shapes qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtqml-workerscript squashfs-tools` |
+| Arch | `sudo pacman -S --needed base-devel cmake qt6-base qt6-declarative qt6-svg squashfs-tools tar xz` |
+| Fedora | `sudo dnf install gcc-c++ cmake qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg squashfs-tools tar xz` |
+| Debian | `sudo apt install g++ cmake qt6-base-dev qt6-declarative-dev qt6-svg-plugins qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-shapes qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtqml-workerscript squashfs-tools tar xz-utils` |
 
 ## 2. Install Dropwell
 
@@ -47,6 +48,19 @@ The app is now in your launcher. Dropwell asks whether to move the file you down
 the trash, since you no longer need it.
 
 Nobody checks AppImages for you, so only install those from a maker you trust.
+
+### Apps in an archive
+
+Drop the archive on the Dropwell window; the rest is the same. A few things differ:
+
+- An archive doesn't have to say what the app is called or how it looks, so Dropwell works
+  that out. When it can't tell which file starts the app, it says so and changes nothing.
+- Dropwell can't look for newer versions of these apps. Many update themselves; for the
+  others, install the newer archive. The old version goes to the trash, in case the app
+  kept documents of yours beside the program.
+- Archives with source code are refused, since those have to be built first.
+- An app may need libraries that your system doesn't have. If it doesn't start, run it from
+  a terminal to see which.
 
 ## 4. Update an app
 

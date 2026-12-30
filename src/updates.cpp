@@ -145,6 +145,8 @@ void Updates::check(bool now) {
     for (const Library::Entry &entry : m_library.entries()) {
         if (m_jobs.contains(entry.id) || m_progress.contains(entry.id))
             continue;
+        if (!entry.folder.isEmpty())
+            continue; // archives say nothing about newer ones
         const QString group = "checked/" + entry.id + '/';
         const QDateTime last = m_settings.value(group + "time").toDateTime();
         if (!now && last.isValid() && last <= time && last.secsTo(time) < 24 * 60 * 60) {
