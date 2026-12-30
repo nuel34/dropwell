@@ -76,7 +76,10 @@ QList<Library::Entry> Library::entries() const {
         if (file.isEmpty() || !QFileInfo::exists(file))
             continue;
         found << Entry{info.completeBaseName().mid(prefix.size()), values.value("Name"),
-                       values.value("X-AppImage-Version"), values.value("Icon"), file};
+                       values.value("X-AppImage-Version"), values.value("Icon"), file, values.value("Comment"),
+                       values.value("X-Dropwell-Origin"),
+                       QDateTime::fromString(values.value("X-Dropwell-Installed"), Qt::ISODate),
+                       QDateTime::fromString(values.value("X-Dropwell-Updated"), Qt::ISODate)};
     }
     std::sort(found.begin(), found.end(), [](const Entry &a, const Entry &b) {
         return a.name.localeAwareCompare(b.name) < 0;
@@ -90,7 +93,9 @@ bool Library::has(const AppImage &app) const {
 
 QString Library::install(const AppImage &app, bool oldFuseHere) const {
     const QString id = idFor(app.name);
-    const QString before = readEntry(entryPath(id)).value(marker);
+    const auto old = readEntry(entryPath(id));
+    const QString before = old.value(marker);
+    const bool replaces = !before.isEmpty() && QFileInfo::exists(before);
     QString file = before;
     if (file.isEmpty() || QFileInfo(file).path() != QFileInfo(m_applications).absoluteFilePath()) {
         QString name = app.name;
@@ -149,6 +154,13 @@ QString Library::install(const AppImage &app, bool oldFuseHere) const {
         lines << "StartupWMClass=" + escaped(app.windowClass);
     if (!app.version.isEmpty())
         lines << "X-AppImage-Version=" + escaped(app.version);
+    if (!app.origin.isEmpty())
+        lines << "X-Dropwell-Origin=" + escaped(app.origin);
+    const QString now = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    const QString first = replaces ? old.value("X-Dropwell-Installed") : QString();
+    lines << "X-Dropwell-Installed=" + (first.isEmpty() ? now : first);
+    if (!first.isEmpty())
+        lines << "X-Dropwell-Updated=" + now;
     lines << marker + '=' + escaped(file);
     QSaveFile out(entryPath(id));
     if (!out.open(QIODevice::WriteOnly) || out.write(lines.join('\n').toUtf8() + '\n') < 0 || !out.commit())

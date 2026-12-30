@@ -153,7 +153,7 @@ Item {
             opacity: backend.error ? 1 : 0.65
             color: backend.error && theme.colors.red ? theme.colors.red : theme.foreground
             text: backend.error ? backend.error
-                : root.done ? qsTr("You can find it in your launcher. The file you downloaded is no longer needed.")
+                : root.done ? qsTr("You can find it in your launcher.")
                 : !root.hasApp ? ""
                 : backend.app.toolMissing ? qsTr("Its real name and picture can't be shown until squashfs-tools is installed.")
                 : (backend.app.origin ? qsTr("Downloaded from %1, %2.").arg(backend.app.origin).arg(backend.app.size)

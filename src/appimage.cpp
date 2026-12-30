@@ -164,6 +164,42 @@ int widthOf(const QByteArray &icon) {
 
 } // namespace
 
+// It stands in a section of the program of its own.
+QString AppImage::updateAddress(const QString &path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || !readProgram(file).valid)
+        return {};
+    file.seek(0);
+    const QByteArray head = file.read(64);
+    const auto *data = reinterpret_cast<const uchar *>(head.constData());
+    const bool wide = head[4] == 2;
+    const auto number = [wide](const uchar *at) -> quint64 {
+        return wide ? qFromLittleEndian<quint64>(at) : qFromLittleEndian<quint32>(at);
+    };
+    const quint64 table = number(data + (wide ? 40 : 32));
+    const int entry = qFromLittleEndian<quint16>(data + (wide ? 58 : 46));
+    const int count = qFromLittleEndian<quint16>(data + (wide ? 60 : 48));
+    const int names = qFromLittleEndian<quint16>(data + (wide ? 62 : 50));
+    if (entry < (wide ? 64 : 40) || names >= count || !file.seek(qint64(table)))
+        return {};
+    const QByteArray sections = file.read(qint64(entry) * count);
+    if (sections.size() != qsizetype(entry) * count)
+        return {};
+    const auto contentOf = [&](int section, qint64 limit) {
+        const auto *at = reinterpret_cast<const uchar *>(sections.constData()) + qsizetype(section) * entry;
+        const quint64 offset = number(at + (wide ? 24 : 16)), size = number(at + (wide ? 32 : 20));
+        return offset < quint64(file.size()) && file.seek(qint64(offset)) ? file.read(qint64(qMin(size, quint64(limit))))
+                                                                         : QByteArray();
+    };
+    const QByteArray texts = contentOf(names, largestText);
+    for (int i = 0; i < count; ++i) {
+        const quint32 name = qFromLittleEndian<quint32>(sections.constData() + qsizetype(i) * entry);
+        if (name < quint32(texts.size()) && qstrcmp(texts.constData() + name, ".upd_info") == 0)
+            return plain(QString::fromUtf8(contentOf(i, 4096).constData()), 2000);
+    }
+    return {};
+}
+
 AppImage AppImage::read(const QString &path, const QString &unsquashfs) {
     AppImage app;
     const QFileInfo info(path);

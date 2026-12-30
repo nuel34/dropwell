@@ -1,3 +1,4 @@
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QImage>
@@ -13,12 +14,16 @@
 #include <QQuickWindow>
 #include <QScopeGuard>
 #include <QRegularExpression>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QtEndian>
 #include <QtTest>
 
 #include "backend.h"
 #include "theme.h"
 #include "translator.h"
+#include "updates.h"
 
 namespace {
 
@@ -166,7 +171,7 @@ QMap<QString, bool> translatables(const QString &folder, QStringList *problems) 
 
 // The start of a program for this computer that holds nothing else, marked as
 // an AppImage is.
-QByteArray program() {
+QByteArray program(const QByteArray &update = {}) {
     QFile self("/proc/self/exe");
     if (!self.open(QIODevice::ReadOnly))
         return {};
@@ -175,18 +180,35 @@ QByteArray program() {
     head.replace(40, 8, QByteArray(8, 0));
     head[40] = 64; // the table of sections would follow, with none in it
     head.replace(60, 2, QByteArray(2, 0));
-    return head;
+    if (update.isEmpty())
+        return head;
+    // Three sections: none, the names, and where updates are.
+    const QByteArray names("\0.names\0.upd_info\0", 18);
+    const auto section = [](quint32 name, quint64 offset, quint64 size) {
+        QByteArray entry(64, 0);
+        qToLittleEndian(name, entry.data());
+        qToLittleEndian(offset, entry.data() + 24);
+        qToLittleEndian(size, entry.data() + 32);
+        return entry;
+    };
+    const QByteArray info = update + QByteArray(8, 0);
+    qToLittleEndian<quint64>(64 + names.size() + info.size(), head.data() + 40);
+    qToLittleEndian<quint16>(64, head.data() + 58);
+    qToLittleEndian<quint16>(3, head.data() + 60);
+    qToLittleEndian<quint16>(1, head.data() + 62);
+    return head + names + info + section(0, 0, 0) + section(1, 64, names.size())
+        + section(8, 64 + names.size(), info.size());
 }
 
 QString appImage(const QTemporaryDir &dir, const QString &name, const QByteArray &more = {}, const QString &icon = {},
-                 const QString &way = {}) {
+                 const QString &way = {}, const QByteArray &update = {}, const QByteArray &version = "1.2.3") {
     const QString inside = dir.filePath("inside"), packed = dir.filePath("packed");
     QDir(inside).removeRecursively();
     QFile::remove(packed);
     QDir().mkpath(inside + "/usr/share");
     write(inside + "/usr/share/notes.desktop", "[Desktop Entry]\nType=Application\nName=Field Notes\n"
                                                "Exec=AppRun --no-sandbox $(touch\\ x) %U\nIcon=notes\n"
-                                               "Categories=Office;\nX-AppImage-Version=1.2.3\n" + more
+                                               "Categories=Office;\nX-AppImage-Version=" + version + "\n" + more
                                                + "[Desktop Action new]\nName=Wrong\n");
     write(inside + "/usr/share/notes.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\">"
                                            "<circle cx=\"5\" cy=\"5\" r=\"5\" fill=\"#3a7\"/></svg>");
@@ -201,9 +223,49 @@ QString appImage(const QTemporaryDir &dir, const QString &name, const QByteArray
     if (!pack.waitForFinished() || pack.exitCode() != 0)
         qFatal("mksquashfs is needed for the tests");
     QFile file(packed);
-    if (!file.open(QIODevice::ReadOnly) || !write(dir.filePath(name), program() + file.readAll()))
+    if (!file.open(QIODevice::ReadOnly) || !write(dir.filePath(name), program(update) + file.readAll()))
         return {};
     return dir.filePath(name);
+}
+
+QByteArray bytes(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+// A web server for the pages in `pages`, which writes down what was asked.
+class Server : public QTcpServer {
+public:
+    Server() {
+        listen(QHostAddress::LocalHost);
+        connect(this, &QTcpServer::newConnection, this, [this] {
+            auto *socket = nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, this, [this, socket] {
+                const QByteArray request = socket->property("got").toByteArray() + socket->readAll();
+                socket->setProperty("got", request);
+                if (!request.contains("\r\n\r\n"))
+                    return;
+                const QString path = QString::fromUtf8(request.split(' ').value(1));
+                asked << path;
+                const QByteArray body = pages.value(path);
+                socket->write((pages.contains(path) ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found")
+                              + QByteArray("\r\nConnection: close\r\nContent-Length: ") + QByteArray::number(body.size())
+                              + "\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+            connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        });
+    }
+    QString address() const { return "http://127.0.0.1:" + QString::number(serverPort()); }
+
+    QMap<QString, QByteArray> pages;
+    QStringList asked;
+};
+
+QByteArray controlFile(const QByteArray &app, const QByteArray &url) {
+    return "zsync: 0.6.2\nFilename: x\nBlocksize: 2048\nLength: " + QByteArray::number(app.size()) + "\nURL: " + url
+        + "\nSHA-1: " + QCryptographicHash::hash(app, QCryptographicHash::Sha1).toHex() + "\n\n"
+        + QByteArray(100000, 'x');
 }
 
 void drag(QQuickWindow *window, QPoint from, QPoint to) {
@@ -331,6 +393,158 @@ private slots:
         QFile file(desktop);
         QVERIFY(file.open(QIODevice::ReadOnly));
         QVERIFY(file.readAll().contains("Exec=env APPIMAGE_EXTRACT_AND_RUN=1 "));
+        QCOMPARE(QDir(library.folder()).entryList(QDir::Files | QDir::Hidden).size(), 1);
+    }
+
+    void remembersWhereAndWhen() {
+        QTemporaryDir dir;
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        AppImage app = AppImage::read(appImage(dir, "Notes.AppImage"));
+        app.origin = "notes.example";
+        QCOMPARE(library.install(app, true), QString());
+        Library::Entry entry = library.entries().first();
+        QCOMPARE(entry.origin, QString("notes.example"));
+        QVERIFY(qAbs(entry.installed.secsTo(QDateTime::currentDateTime())) < 60);
+        QVERIFY(!entry.updated.isValid());
+        QCOMPARE(library.install(app, true), QString());
+        QVERIFY(library.entries().first().updated.isValid());
+        QCOMPARE(library.entries().first().installed, entry.installed);
+    }
+
+    void knowsWhichVersionIsNewer() {
+        QVERIFY(Updates::isOlderOrSame("v1.2", "1.2.0"));
+        QVERIFY(Updates::isOlderOrSame("1.9", "1.10"));
+        QVERIFY(!Updates::isOlderOrSame("1.10", "1.9"));
+        // Names that say nothing about order.
+        QVERIFY(!Updates::isOlderOrSame("continuous", "1.9"));
+        QVERIFY(!Updates::isOlderOrSame("1.9", "3f2a99c"));
+    }
+
+    void findsAndInstallsAnUpdate() {
+        QTemporaryDir dir;
+        Server server;
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        const QByteArray address = "gh-releases-zsync|maker|notes|latest|Notes-*.AppImage.zsync";
+        const QByteArray newer = bytes(appImage(dir, "new", {}, {}, {}, address, "1.10"));
+        const QString old = appImage(dir, "old", {}, {}, {}, address, "1.9");
+        QCOMPARE(AppImage::updateAddress(old), QString::fromLatin1(address));
+        QCOMPARE(library.install(AppImage::read(old), true), QString());
+        const QString file = library.entries().first().file;
+
+        server.pages["/repos/maker/notes/releases/latest"] = QString(R"({"tag_name":"v1.10","assets":[
+            {"name":"other.zsync","browser_download_url":"%1/no"},
+            {"name":"Notes-1.10.AppImage.zsync","browser_download_url":"%1/dl/Notes.zsync"}]})").arg(server.address()).toUtf8();
+        server.pages["/dl/Notes.zsync"] = controlFile(newer, "Notes.AppImage");
+        server.pages["/dl/Notes.AppImage"] = newer;
+        const auto make = [&] {
+            return std::make_unique<Updates>(library, dir.filePath("conf"), "unsquashfs", server.address(), true);
+        };
+        auto updates = make();
+        updates->check();
+        QTRY_COMPARE(updates->found().size(), 1);
+        QCOMPARE(updates->found().value("field-notes").toMap().value("version").toString(), QString("v1.10"));
+        QCOMPARE(server.asked.size(), 2);
+
+        // Within a day it is remembered, not asked for again.
+        updates = make();
+        updates->check();
+        QTRY_COMPARE(updates->found().size(), 1);
+        QCOMPARE(server.asked.size(), 2);
+
+        // A damaged download changes nothing.
+        const QByteArray before = bytes(file);
+        server.pages["/dl/Notes.AppImage"][newer.size() - 1] = char(newer.back() ^ 1);
+        updates->update("field-notes");
+        QTRY_COMPARE(updates->problems().size(), 1);
+        QCOMPARE(bytes(file), before);
+        // Nor does one that is longer than announced.
+        server.pages["/dl/Notes.AppImage"] = newer + "more";
+        updates->update("field-notes");
+        QVERIFY(updates->problems().isEmpty());
+        QTRY_COMPARE(updates->problems().size(), 1);
+        QCOMPARE(bytes(file), before);
+
+        server.pages["/dl/Notes.AppImage"] = newer;
+        QSignalSpy installed(updates.get(), &Updates::installed);
+        updates->update("field-notes");
+        QTRY_COMPARE(installed.count(), 1);
+        QCOMPARE(bytes(file), newer);
+        QCOMPARE(library.entries().size(), 1);
+        QCOMPARE(library.entries().first().version, QString("1.10"));
+        QVERIFY(updates->found().isEmpty());
+        QCOMPARE(QDir(library.folder()).entryList(QDir::Files | QDir::Hidden).size(), 1);
+
+        // Up to date now, also when asked again.
+        updates->check(true);
+        QTRY_COMPARE(server.asked.count("/dl/Notes.zsync"), 2);
+        QTest::qWait(200);
+        QVERIFY(updates->found().isEmpty());
+
+        // Switched off, it asks nobody.
+        const auto count = server.asked.size();
+        updates->setEnabled(false);
+        updates->check(true);
+        QTest::qWait(200);
+        QCOMPARE(server.asked.size(), count);
+    }
+
+    void updatesARealApp() {
+        // An old version and the newest one: "old=new".
+        const QString real = qEnvironmentVariable("DROPWELL_LIVE_APP");
+        if (real.isEmpty())
+            QSKIP("DROPWELL_LIVE_APP names no files");
+        QTemporaryDir dir;
+        const QByteArray newest = bytes(real.section('=', 1));
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        QCOMPARE(library.install(AppImage::read(real.section('=', 0, 0)), true), QString());
+        const Library::Entry entry = library.entries().first();
+        qInfo() << AppImage::updateAddress(entry.file);
+        Updates updates(library, dir.filePath("conf"));
+        updates.check(true);
+        QTRY_COMPARE_WITH_TIMEOUT(updates.found().size(), 1, 30000);
+        qInfo() << updates.found();
+        QSignalSpy installed(&updates, &Updates::installed);
+        updates.update(entry.id);
+        QTRY_COMPARE_WITH_TIMEOUT(installed.count(), 1, 60000);
+        QCOMPARE(bytes(entry.file), newest);
+    }
+
+    void takesUpdatesOnlyOverSafeConnections() {
+        QTemporaryDir dir;
+        Server server;
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        const QString app = appImage(dir, "a", {}, {}, {}, "zsync|" + server.address().toUtf8() + "/a.zsync");
+        QCOMPARE(library.install(AppImage::read(app), true), QString());
+        server.pages["/a.zsync"] = controlFile("other", "a.AppImage");
+        Updates strict(library, dir.filePath("conf"));
+        strict.check(true);
+        QTest::qWait(200);
+        QVERIFY(server.asked.isEmpty());
+        Updates loose(library, dir.filePath("conf"), "unsquashfs", {}, true);
+        loose.check(true);
+        QTRY_COMPARE(loose.found().size(), 1);
+    }
+
+    void cancelsADownload() {
+        QTemporaryDir dir;
+        Server server;
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        const QString app = appImage(dir, "a", {}, {}, {}, "zsync|" + server.address().toUtf8() + "/a.zsync");
+        QCOMPARE(library.install(AppImage::read(app), true), QString());
+        server.pages["/a.zsync"] = controlFile(QByteArray(50 * 1024 * 1024, 'y'), "a.AppImage");
+        server.pages["/a.AppImage"] = QByteArray(50 * 1024 * 1024, 'y');
+        Updates updates(library, dir.filePath("conf"), "unsquashfs", {}, true);
+        updates.check(true);
+        QTRY_COMPARE(updates.found().size(), 1);
+        updates.update("field-notes");
+        QCOMPARE(updates.progress().size(), 1);
+        QTRY_VERIFY(updates.progress().value("field-notes").toDouble() > 0);
+        updates.cancel("field-notes");
+        QVERIFY(updates.progress().isEmpty());
+        QVERIFY(updates.problems().isEmpty());
+        QTest::qWait(100);
+        QVERIFY(updates.problems().isEmpty());
+        QCOMPARE(updates.found().size(), 1);
         QCOMPARE(QDir(library.folder()).entryList(QDir::Files | QDir::Hidden).size(), 1);
     }
 
@@ -544,8 +758,16 @@ private slots:
         });
         qputenv("XDG_DATA_HOME", dir.filePath("data").toUtf8());
         const Library library(dir.filePath("Applications"), dir.filePath("data"));
-        const QString path = appImage(dir, "Notes.AppImage");
+        Server server;
+        const QByteArray address = "zsync|" + server.address().toUtf8() + "/a.zsync";
+        const QByteArray newer = bytes(appImage(dir, "new", {}, {}, {}, address, "2.0"));
+        server.pages["/a.zsync"] = controlFile(newer, "a.AppImage");
+        server.pages["/a.AppImage"] = newer;
+        const QString path = appImage(dir, "Notes.AppImage", {}, {}, {}, address);
         Backend backend(library);
+        Updates updates(library, dir.filePath("conf"), "unsquashfs", {}, true);
+        connect(&backend, &Backend::removing, &updates, &Updates::forget);
+        connect(&updates, &Updates::installed, &backend, &Backend::refresh);
 
         QQmlApplicationEngine engine;
         QStringList warnings;
@@ -556,6 +778,7 @@ private slots:
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("updates", &updates);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -580,8 +803,32 @@ private slots:
         QTRY_COMPARE(backend.state(), QString("done"));
         QCOMPARE(library.entries().size(), 1);
 
-        // From the Applications folder to the trash, which asks first.
+        // The download is only moved to the trash after a yes.
+        auto *askDownload = window->findChild<QObject *>("askDownload");
+        QTRY_VERIFY(askDownload->property("opened").toBool());
+        QVERIFY(QFile::exists(path));
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!QFile::exists(path));
+        QTRY_VERIFY(!askDownload->property("visible").toBool());
+        QCOMPARE(backend.state(), QString("done"));
+
+        // The details show the newer version, and put it in place.
         QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(updates.found().size(), 1);
+        QTRY_VERIFY(item(window->contentItem(), "badge-field-notes"));
+        QTRY_VERIFY(item(window->contentItem(), "badge-field-notes")->isVisible());
+        QTest::keyClick(window, Qt::Key_Space);
+        auto *info = window->findChild<QObject *>("info");
+        QTRY_VERIFY(info->property("opened").toBool());
+        auto *updateButton = item(info->property("contentItem").value<QQuickItem *>(), "updateButton");
+        QVERIFY(updateButton && updateButton->isVisible());
+        QTest::mouseClick(window, Qt::LeftButton, {}, middle(updateButton));
+        QTRY_COMPARE(library.entries().first().version, QString("2.0"));
+        QTRY_VERIFY(!updateButton->isVisible());
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(!info->property("visible").toBool());
+
+        // From the Applications folder to the trash, which asks first.
         QTRY_COMPARE(backend.state(), QString());
         QTRY_VERIFY(item(window->contentItem(), "app-field-notes"));
         QTest::qWait(100);
@@ -592,7 +839,6 @@ private slots:
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_VERIFY(library.entries().isEmpty());
         QVERIFY(!QFile::exists(dir.filePath("Applications/Field Notes.AppImage")));
-        QVERIFY(QFile::exists(path));
         QTRY_VERIFY(!ask->property("visible").toBool());
 
         auto *help = window->findChild<QObject *>("help");

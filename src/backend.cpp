@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QEventLoopLocker>
 #include <QFile>
+#include <QFileInfo>
 #include <QLibrary>
 #include <QLocale>
 #include <QPointer>
@@ -73,9 +74,20 @@ void Backend::install() {
             if (!self)
                 return;
             self->refresh();
+            const QFileInfo download(self->m_app.path);
+            const QFileInfo folder(self->m_library.folder());
+            self->m_shown["leftover"] = error.isEmpty() && download.exists()
+                && download.canonicalPath() != folder.canonicalFilePath();
             self->set(error.isEmpty() ? "done" : "failed", error);
         });
     });
+}
+
+void Backend::answerDownload(bool trash) {
+    if (m_state != "done" || !m_shown.value("leftover").toBool())
+        return;
+    m_shown["leftover"] = false;
+    set("done", trash && !QFile::moveToTrash(m_app.path) ? tr("The download could not be moved to the trash.") : QString());
 }
 
 void Backend::openInstalled() {
@@ -97,15 +109,22 @@ void Backend::open(const QString &id) {
 }
 
 void Backend::remove(const QString &id) {
+    emit removing(id);
     const QString error = m_library.remove(id);
     refresh();
     set(m_state, error);
 }
 
 void Backend::refresh() {
-    m_apps.clear();
+    QVariantList apps;
     for (const Library::Entry &entry : m_library.entries())
-        m_apps << QVariantMap{{"id", entry.id}, {"name", entry.name}, {"version", entry.version},
+        apps << QVariantMap{{"comment", entry.comment}, {"origin", entry.origin}, {"file", entry.file},
+                            {"size", QLocale().formattedDataSize(QFileInfo(entry.file).size(), 0, QLocale::DataSizeSIFormat)},
+                            {"installed", entry.installed.toLocalTime()}, {"updated", entry.updated.toLocalTime()}, {"id", entry.id}, {"name", entry.name}, {"version", entry.version},
                               {"icon", entry.icon.startsWith('/') ? QUrl::fromLocalFile(entry.icon).toString() : QString()}};
+    // A new list would lose which app is selected.
+    if (apps == m_apps)
+        return;
+    m_apps = apps;
     emit appsChanged();
 }

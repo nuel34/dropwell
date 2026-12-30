@@ -40,9 +40,18 @@ jobs:
           mkdir /apps
           curl -fsSL -o /apps/tool.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           curl -fsSL -o /apps/localsend.AppImage https://github.com/localsend/localsend/releases/download/v1.17.0/LocalSend-1.17.0-linux-x86-64.AppImage
+          curl -fsSL -o /apps/nvim-old.AppImage https://github.com/neovim/neovim/releases/download/v0.12.7/nvim-linux-x86_64.appimage
+          curl -fsSL -o /apps/nvim-new.AppImage https://github.com/neovim/neovim/releases/latest/download/nvim-linux-x86_64.appimage
           chmod 644 /apps/*
       - name: Test
-        run: su tester -c 'LANG=C.UTF-8 DROPWELL_REAL_APPS="/apps/tool.AppImage=appimagetool /apps/localsend.AppImage=LocalSend" bin/test -V'
+        run: su tester -c 'LANG=C.UTF-8 DROPWELL_REAL_APPS="/apps/tool.AppImage=appimagetool /apps/localsend.AppImage=LocalSend /apps/nvim-old.AppImage=Neovim" bin/test -V'
+      - name: Update a real app
+        if: matrix.name == 'Arch'
+        run: |
+          # GitHub answers only so many questions an hour from one address.
+          left=$(curl -fsSL https://api.github.com/rate_limit | grep -m1 -o '"remaining": *[0-9]*' | grep -o '[0-9]*$')
+          if [[ $left -lt 3 ]]; then echo "::warning::GitHub answers no more questions for now, so this was not tested"; exit 0; fi
+          su tester -c 'LANG=C.UTF-8 QT_QPA_PLATFORM=offscreen DROPWELL_LIVE_APP=/apps/nvim-old.AppImage=/apps/nvim-new.AppImage build/dropwell_tests updatesARealApp'
       - name: Install and remove
         run: |
           su - tester -c "cd '$PWD' && ./install.sh && test -x ~/.local/bin/dropwell && desktop-file-validate ~/.local/share/applications/dropwell.desktop && ./install.sh --remove && ! test -e ~/.local/bin/dropwell"

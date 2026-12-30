@@ -14,6 +14,7 @@
 #include "backend.h"
 #include "theme.h"
 #include "translator.h"
+#include "updates.h"
 
 int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
@@ -38,11 +39,16 @@ int main(int argc, char *argv[]) {
     if (const QStringList files = app.arguments().mid(1); !files.isEmpty())
         backend.read(QUrl::fromUserInput(files.first(), QDir::currentPath(), QUrl::AssumeLocalFile));
 
+    Updates updates;
+    QObject::connect(&backend, &Backend::removing, &updates, &Updates::forget);
+    QObject::connect(&updates, &Updates::installed, &backend, &Backend::refresh);
+
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("backend", &backend);
+    engine.rootContext()->setContextProperty("updates", &updates);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
@@ -61,7 +67,8 @@ int main(int argc, char *argv[]) {
                 for (QObject *shortcut : engine.rootObjects().constFirst()->findChildren<QObject *>()) {
                     if (qstrcmp(shortcut->metaObject()->className(), "QQuickShortcut") == 0
                         && shortcut->property("enabled").toBool()
-                        && QKeySequence(shortcut->property("sequence").toString()) == key) {
+                        && (QKeySequence(shortcut->property("sequence").toString()) == key
+                            || shortcut->property("sequences").toStringList().contains(key.toString()))) {
                         QMetaObject::invokeMethod(shortcut, "activated");
                         break;
                     }
