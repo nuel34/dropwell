@@ -25,6 +25,9 @@ namespace {
 
 constexpr qint64 largestAnswer = 8 * 1024 * 1024;
 constexpr qint64 largestHeader = 16 * 1024;
+constexpr qint64 largestControl = 64 * 1024 * 1024;
+constexpr qint64 largestCompared = 512 * 1024 * 1024;
+constexpr int atOnce = 6;
 constexpr qint64 largestApp = 8LL * 1024 * 1024 * 1024;
 
 QByteArray sha1Of(const QString &path) {
@@ -38,7 +41,36 @@ QVersionNumber numberOf(const QString &version) {
     return QVersionNumber::fromString(number.match(version).captured(1));
 }
 
+QByteArray readAll(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+QString sizeText(qint64 size) {
+    return QLocale().formattedDataSize(size, size < 10'000'000 ? 1 : 0, QLocale::DataSizeSIFormat);
+}
+
 } // namespace
+
+// An update of which only the missing pieces are fetched.
+struct Updates::Pieces {
+    QString id;
+    Offer offer;
+    std::shared_ptr<Job> job;
+    QFile file;
+    QUrl url; // where the first request ended up
+    qsizetype next = 0;
+    int running = 0;
+    qint64 received = 0;
+};
+
+void Updates::Job::stop() {
+    stopped = true;
+    const auto all = replies;
+    for (const auto &reply : all)
+        if (reply)
+            reply->abort();
+}
 
 Updates::Updates(const Library &library, const QString &settings, const QString &unsquashfs, const QString &github,
                  bool plainAllowed, QObject *parent)
@@ -49,7 +81,7 @@ Updates::Updates(const Library &library, const QString &settings, const QString 
     , m_network(new QNetworkAccessManager(this)) {}
 
 Updates::~Updates() {
-    const QStringList ids = m_downloads.keys();
+    const QStringList ids = m_jobs.keys();
     for (const QString &id : ids)
         cancel(id);
 }
@@ -78,9 +110,12 @@ void Updates::setEnabled(bool enabled) {
 
 QVariantMap Updates::found() const {
     QVariantMap found;
-    for (auto it = m_offers.begin(); it != m_offers.end(); ++it)
-        found.insert(it.key(), QVariantMap{{"version", it->version},
-                                           {"size", QLocale().formattedDataSize(it->length, 0, QLocale::DataSizeSIFormat)}});
+    for (auto it = m_offers.begin(); it != m_offers.end(); ++it) {
+        QVariantMap offer{{"version", it->version}, {"size", sizeText(it->length)}, {"prepared", it->prepared}};
+        if (it->plan)
+            offer.insert("part", sizeText(it->plan->toFetch));
+        found.insert(it.key(), offer);
+    }
     return found;
 }
 
@@ -108,14 +143,15 @@ void Updates::check(bool now) {
         return;
     const QDateTime time = QDateTime::currentDateTimeUtc();
     for (const Library::Entry &entry : m_library.entries()) {
-        if (m_downloads.contains(entry.id) || m_progress.contains(entry.id))
+        if (m_jobs.contains(entry.id) || m_progress.contains(entry.id))
             continue;
         const QString group = "checked/" + entry.id + '/';
         const QDateTime last = m_settings.value(group + "time").toDateTime();
         if (!now && last.isValid() && last <= time && last.secsTo(time) < 24 * 60 * 60) {
             // What was found then is still good to show.
             const Offer offer{m_settings.value(group + "url").toUrl(), m_settings.value(group + "length").toLongLong(),
-                              m_settings.value(group + "sha1").toByteArray(), m_settings.value(group + "version").toString()};
+                              m_settings.value(group + "sha1").toByteArray(), m_settings.value(group + "version").toString(),
+                              m_settings.value(group + "control").toUrl(), false, {}};
             if (allowed(offer.url))
                 compare(entry, offer);
             continue;
@@ -183,27 +219,33 @@ void Updates::readControlFile(const Library::Entry &entry, const QUrl &url, cons
                 reply->abort();
             return;
         }
-        QHash<QByteArray, QByteArray> fields;
-        for (const QByteArray &line : text->left(end).split('\n'))
-            if (const qsizetype at = line.indexOf(':'); at > 0)
-                fields.insert(line.left(at).toLower(), line.mid(at + 1).trimmed());
-        const Offer offer{url.resolved(QUrl(QString::fromUtf8(fields.value("url")))), fields.value("length").toLongLong(),
-                          fields.value("sha-1").toLower(), version.left(40)};
-        static const QRegularExpression hash("^[0-9a-f]{40}$");
-        if (fields.contains("zsync") && fields.contains("url") && allowed(offer.url) && offer.length > 0
-            && offer.length < largestApp && hash.match(QString::fromLatin1(offer.sha1)).hasMatch()) {
+        const auto fields = delta::Control::readFields(*text);
+        Offer offer;
+        offer.version = version.left(40);
+        offer.control = url;
+        if (fields && readOffer(*fields, offer) && allowed(offer.url)) {
             const QString group = "checked/" + entry.id + '/';
             m_settings.setValue(group + "time", QDateTime::currentDateTimeUtc());
             m_settings.setValue(group + "url", offer.url);
             m_settings.setValue(group + "length", offer.length);
             m_settings.setValue(group + "sha1", offer.sha1);
             m_settings.setValue(group + "version", offer.version);
+            m_settings.setValue(group + "control", offer.control);
             compare(entry, offer);
         }
         reply->abort();
     };
     connect(reply, &QNetworkReply::readyRead, this, read);
     connect(reply, &QNetworkReply::finished, this, read);
+}
+
+bool Updates::readOffer(const QHash<QByteArray, QByteArray> &fields, Offer &offer) {
+    static const QRegularExpression hash("^[0-9a-f]{40}$");
+    offer.url = offer.control.resolved(QUrl(QString::fromUtf8(fields.value("url"))));
+    offer.length = fields.value("length").toLongLong();
+    offer.sha1 = fields.value("sha-1").toLower();
+    return fields.contains("url") && offer.length > 0 && offer.length < largestApp
+        && hash.match(QString::fromLatin1(offer.sha1)).hasMatch();
 }
 
 // It is an update when it is another file than the one that is here, unless
@@ -218,7 +260,7 @@ void Updates::compare(const Library::Entry &entry, const Offer &offer) {
                 return;
             if (here == offer.sha1)
                 self->m_offers.remove(entry.id);
-            else
+            else if (self->m_offers.value(entry.id).sha1 != offer.sha1)
                 self->m_offers.insert(entry.id, offer);
             emit self->changed();
         });
@@ -235,20 +277,198 @@ void Updates::fail(const QString &id, const QString &problem) {
     emit changed();
 }
 
+QString Updates::fileOf(const QString &id) const {
+    for (const Library::Entry &entry : m_library.entries())
+        if (entry.id == id)
+            return entry.file;
+    return {};
+}
+
+void Updates::prepare(const QString &id) {
+    if (!m_offers.contains(id) || m_offers.value(id).prepared || m_jobs.contains(id))
+        return;
+    const auto job = std::make_shared<Job>();
+    m_jobs.insert(id, job);
+    const Offer offer = m_offers.value(id);
+    const auto finish = [this, id, job](const Offer &offer) {
+        if (job->stopped)
+            return;
+        m_jobs.remove(id);
+        if (!m_offers.contains(id) && !m_progress.contains(id))
+            return; // switched off meanwhile
+        m_offers.insert(id, offer);
+        m_offers[id].prepared = true;
+        if (m_progress.contains(id))
+            offer.plan ? fetchPieces(id) : fetchAll(id);
+        emit changed();
+    };
+    if (!allowed(offer.control))
+        return finish(offer);
+    auto *reply = get(offer.control);
+    job->replies << reply;
+    connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+        if (reply->bytesAvailable() > largestControl)
+            reply->abort();
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, job, id, offer, finish] {
+        if (job->stopped)
+            return;
+        if (reply->error() != QNetworkReply::NoError)
+            return finish(offer);
+        QThreadPool::globalInstance()->start([self = QPointer(this), text = reply->readAll(), file = fileOf(id), offer, finish] {
+            Offer ready = offer;
+            const auto control = delta::Control::read(text);
+            // There may be a still newer one since the last look.
+            if (const auto fields = delta::Control::readFields(text); fields && !readOffer(*fields, ready))
+                ready = offer;
+            if (control && ready.sha1 == control->fields.value("sha-1").toLower()
+                && QFileInfo(file).size() <= largestCompared
+                && QCryptographicHash::supportsAlgorithm(QCryptographicHash::Md4)) {
+                const delta::Plan plan = delta::compare(*control, readAll(file));
+                // For a few percent the many requests aren't worth it.
+                if (plan.toFetch < plan.length / 10 * 9)
+                    ready.plan = std::make_shared<const delta::Plan>(plan);
+            }
+            QMetaObject::invokeMethod(qApp, [self, offer, ready, finish] {
+                if (self)
+                    finish(self->allowed(ready.url) ? ready : offer);
+            });
+        });
+    });
+}
+
 void Updates::update(const QString &id) {
     if (!m_offers.contains(id) || m_progress.contains(id))
         return;
-    const Offer offer = m_offers.value(id);
     m_problems.remove(id);
     m_progress.insert(id, 0.0);
     emit changed();
+    if (!m_offers.value(id).prepared)
+        prepare(id); // and then on from there, also when it was under way
+    else if (m_offers.value(id).plan)
+        fetchPieces(id);
+    else
+        fetchAll(id);
+}
 
+void Updates::fetchPieces(const QString &id) {
+    const auto pieces = std::make_shared<Pieces>();
+    pieces->id = id;
+    pieces->offer = m_offers.value(id);
+    pieces->url = pieces->offer.url;
+    pieces->job = std::make_shared<Job>();
+    pieces->file.setFileName(partOf(id));
+    m_jobs.insert(id, pieces->job);
+    if (!pieces->file.open(QIODevice::ReadWrite | QIODevice::Truncate)) {
+        m_jobs.remove(id);
+        return fail(id, tr("The Applications folder can't be written to."));
+    }
+    QThreadPool::globalInstance()->start([self = QPointer(this), pieces, old = fileOf(id)] {
+        const bool copied = delta::copyKnown(*pieces->offer.plan, readAll(old), pieces->file);
+        QMetaObject::invokeMethod(qApp, [self, pieces, copied] {
+            if (!self || pieces->job->stopped)
+                pieces->file.remove();
+            else if (!copied)
+                self->piecesFailed(pieces, false);
+            else
+                self->fetchNext(pieces);
+        });
+    });
+}
+
+void Updates::fetchNext(const std::shared_ptr<Pieces> &pieces) {
+    const auto &missing = pieces->offer.plan->missing;
+    if (pieces->next == missing.size() && pieces->running == 0)
+        return checkPieces(pieces);
+    // The first goes alone: it shows where the others can go directly.
+    while (pieces->next < missing.size() && pieces->running < (pieces->received > 0 ? atOnce : 1)) {
+        const delta::Range range = missing[pieces->next++];
+        ++pieces->running;
+        auto *reply = get(pieces->url, "bytes=" + QByteArray::number(range.start) + '-' + QByteArray::number(range.end - 1));
+        pieces->job->replies << reply;
+        const auto place = std::make_shared<qint64>(range.start);
+        connect(reply, &QNetworkReply::metaDataChanged, this, [this, reply, pieces, range] {
+            // Anything else would be the whole file, or another part of it.
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QByteArray wanted = "bytes " + QByteArray::number(range.start) + '-' + QByteArray::number(range.end - 1)
+                + '/' + QByteArray::number(pieces->offer.length);
+            if (!pieces->job->stopped && status >= 200 && status < 300
+                && (status != 206 || reply->rawHeader("Content-Range").trimmed() != wanted))
+                piecesFailed(pieces, true);
+        });
+        const auto take = [this, reply, pieces, range, place] {
+            if (pieces->job->stopped)
+                return;
+            const QByteArray data = reply->readAll();
+            if (*place + data.size() > range.end || !pieces->file.seek(*place) || pieces->file.write(data) != data.size())
+                return piecesFailed(pieces, false);
+            *place += data.size();
+            pieces->received += data.size();
+            const double part = qRound(100.0 * pieces->received / pieces->offer.plan->toFetch) / 100.0;
+            if (part != m_progress.value(pieces->id).toDouble()) {
+                m_progress.insert(pieces->id, part);
+                emit changed();
+            }
+        };
+        connect(reply, &QNetworkReply::readyRead, this, take);
+        connect(reply, &QNetworkReply::finished, this, [this, reply, pieces, range, place, take] {
+            if (pieces->job->stopped)
+                return;
+            if (reply->error() == QNetworkReply::NoError)
+                take();
+            if (pieces->job->stopped)
+                return;
+            if (reply->error() != QNetworkReply::NoError || *place != range.end)
+                return piecesFailed(pieces, false);
+            if (allowed(reply->url()))
+                pieces->url = reply->url();
+            pieces->job->replies.removeAll(reply);
+            --pieces->running;
+            fetchNext(pieces);
+        });
+    }
+}
+
+void Updates::checkPieces(const std::shared_ptr<Pieces> &pieces) {
+    const bool written = pieces->file.flush();
+    pieces->file.close();
+    QThreadPool::globalInstance()->start([self = QPointer(this), pieces, written] {
+        const bool good = written && sha1Of(pieces->file.fileName()) == pieces->offer.sha1;
+        QMetaObject::invokeMethod(qApp, [self, pieces, good] {
+            if (!self || pieces->job->stopped) {
+                pieces->file.remove();
+            } else if (!good) {
+                self->piecesFailed(pieces, true);
+            } else {
+                self->m_jobs.remove(pieces->id);
+                self->put(pieces->id, pieces->file.fileName(), pieces->offer);
+            }
+        });
+    });
+}
+
+// When pieces are of no use the whole app is still to be had, but that can be
+// much more to download than was agreed to, so it takes another click.
+void Updates::piecesFailed(const std::shared_ptr<Pieces> &pieces, bool useless) {
+    m_jobs.remove(pieces->id);
+    pieces->job->stop();
+    pieces->file.remove();
+    if (useless && m_offers.contains(pieces->id))
+        m_offers[pieces->id].plan.reset();
+    fail(pieces->id, useless ? tr("The smaller download did not work. Update again to download the whole app.")
+                             : tr("The download did not finish, so the app was left as it was."));
+}
+
+void Updates::fetchAll(const QString &id) {
+    const Offer offer = m_offers.value(id);
     auto file = std::make_shared<QFile>(partOf(id));
     if (!file->open(QIODevice::WriteOnly | QIODevice::Truncate))
         return fail(id, tr("The Applications folder can't be written to."));
     auto hash = std::make_shared<QCryptographicHash>(QCryptographicHash::Sha1);
+    const auto job = std::make_shared<Job>();
+    m_jobs.insert(id, job);
     auto *reply = get(offer.url);
-    m_downloads.insert(id, reply);
+    job->replies << reply;
     const auto take = [this, reply, file, hash, id, offer] {
         const QByteArray data = reply->readAll();
         if (data.isEmpty())
@@ -264,12 +484,12 @@ void Updates::update(const QString &id) {
         }
     };
     connect(reply, &QNetworkReply::readyRead, this, take);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, file, hash, id, offer, take] {
-        if (m_downloads.value(id) != reply)
-            return; // canceled
+    connect(reply, &QNetworkReply::finished, this, [this, reply, file, hash, id, offer, take, job] {
+        if (job->stopped)
+            return;
         if (reply->error() == QNetworkReply::NoError)
             take();
-        m_downloads.remove(id);
+        m_jobs.remove(id);
         const bool written = file->flush();
         const bool whole = written && reply->error() == QNetworkReply::NoError && file->pos() == offer.length;
         file->close();
@@ -322,10 +542,10 @@ void Updates::put(const QString &id, const QString &file, const Offer &offer) {
 }
 
 void Updates::cancel(const QString &id) {
-    const QPointer<QNetworkReply> reply = m_downloads.take(id);
-    if (!reply)
+    const auto job = m_jobs.take(id);
+    if (!job)
         return; // not started, or already being put in place
-    reply->abort();
+    job->stop();
     QFile::remove(partOf(id));
     m_progress.remove(id);
     emit changed();

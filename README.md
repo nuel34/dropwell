@@ -56,6 +56,8 @@ it and open it again to use the new version.
 
 - Dropwell looks once a day, when you open it, and reads only a little for each app. Press
   F5 to look right away, or switch off **Look for updates** to stop it.
+- Dropwell compares the new version with the one you have and downloads only what differs,
+  when the maker's website allows it. How much that saves depends on the app.
 - This works for apps whose maker wrote an update address into the file. For any other
   app, download the new version and open it: it replaces the one you have.
 - An update comes from the address in the app you already have, over a secure connection,

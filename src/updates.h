@@ -7,8 +7,9 @@
 #include <QUrl>
 #include <QVariant>
 
-#include <functional>
+#include <memory>
 
+#include "delta.h"
 #include "library.h"
 
 class QNetworkAccessManager;
@@ -19,7 +20,8 @@ class QNetworkReply;
 class Updates : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool enabled READ enabled WRITE setEnabled NOTIFY enabledChanged)
-    // By app: { version, size } of what there is, 0 to 1, and what went wrong.
+    // By app: what there is, 0 to 1, and what went wrong. What there is has the
+    // version, its size, and, once that is known, how much is to be fetched.
     Q_PROPERTY(QVariantMap found READ found NOTIFY changed)
     Q_PROPERTY(QVariantMap progress READ progress NOTIFY changed)
     Q_PROPERTY(QVariantMap problems READ problems NOTIFY changed)
@@ -39,6 +41,8 @@ public:
 
     // Asks again only after a day, unless it has to be now.
     Q_INVOKABLE void check(bool now = false);
+    // Works out how much of the new version is here already.
+    Q_INVOKABLE void prepare(const QString &id);
     Q_INVOKABLE void update(const QString &id);
     Q_INVOKABLE void cancel(const QString &id);
     void forget(const QString &id);
@@ -56,12 +60,29 @@ private:
         qint64 length = 0;
         QByteArray sha1;
         QString version;
+        QUrl control;
+        bool prepared = false;
+        std::shared_ptr<const delta::Plan> plan; // none when all of it is needed
     };
+    // The requests of an app, which stop together.
+    struct Job {
+        bool stopped = false;
+        QList<QPointer<QNetworkReply>> replies;
+        void stop();
+    };
+    struct Pieces;
 
     void ask(const Library::Entry &entry, const QString &address);
     void askGitHub(const Library::Entry &entry, const QStringList &parts);
     void readControlFile(const Library::Entry &entry, const QUrl &url, const QString &version);
     void compare(const Library::Entry &entry, const Offer &offer);
+    static bool readOffer(const QHash<QByteArray, QByteArray> &fields, Offer &offer);
+    void fetchAll(const QString &id);
+    void fetchPieces(const QString &id);
+    void fetchNext(const std::shared_ptr<Pieces> &pieces);
+    void checkPieces(const std::shared_ptr<Pieces> &pieces);
+    void piecesFailed(const std::shared_ptr<Pieces> &pieces, bool useless);
+    QString fileOf(const QString &id) const;
     void fail(const QString &id, const QString &problem);
     void put(const QString &id, const QString &file, const Offer &offer);
     bool allowed(const QUrl &url) const;
@@ -75,7 +96,7 @@ private:
     QSettings m_settings;
     QNetworkAccessManager *m_network;
     QHash<QString, Offer> m_offers;
-    QHash<QString, QPointer<QNetworkReply>> m_downloads;
+    QHash<QString, std::shared_ptr<Job>> m_jobs;
     QVariantMap m_progress;
     QVariantMap m_problems;
 };

@@ -1,5 +1,6 @@
 #include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
 #include <QJsonDocument>
@@ -12,6 +13,7 @@
 #include <QQuickStyle>
 #include <QProcess>
 #include <QQuickWindow>
+#include <QRandomGenerator>
 #include <QScopeGuard>
 #include <QRegularExpression>
 #include <QTcpServer>
@@ -247,8 +249,16 @@ public:
                     return;
                 const QString path = QString::fromUtf8(request.split(' ').value(1));
                 asked << path;
-                const QByteArray body = pages.value(path);
-                socket->write((pages.contains(path) ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found")
+                QByteArray body = pages.value(path), status = pages.contains(path) ? "200 OK" : "404 Not Found";
+                static const QRegularExpression range("\r\nRange: bytes=(\\d+)-(\\d+)", QRegularExpression::CaseInsensitiveOption);
+                if (const auto part = range.match(QString::fromLatin1(request)); ranges && part.hasMatch()) {
+                    const qint64 start = part.captured(1).toLongLong(), end = part.captured(2).toLongLong();
+                    status = "206 Partial Content\r\nContent-Range: bytes " + part.captured(1).toLatin1() + '-'
+                        + part.captured(2).toLatin1() + '/' + QByteArray::number(body.size());
+                    body = body.mid(start, end - start + 1);
+                }
+                sent += body.size();
+                socket->write("HTTP/1.1 " + status
                               + QByteArray("\r\nConnection: close\r\nContent-Length: ") + QByteArray::number(body.size())
                               + "\r\n\r\n" + body);
                 socket->disconnectFromHost();
@@ -260,12 +270,44 @@ public:
 
     QMap<QString, QByteArray> pages;
     QStringList asked;
+    bool ranges = false;
+    qint64 sent = 0;
 };
 
 QByteArray controlFile(const QByteArray &app, const QByteArray &url) {
     return "zsync: 0.6.2\nFilename: x\nBlocksize: 2048\nLength: " + QByteArray::number(app.size()) + "\nURL: " + url
         + "\nSHA-1: " + QCryptographicHash::hash(app, QCryptographicHash::Sha1).toHex() + "\n\n"
         + QByteArray(100000, 'x');
+}
+
+// What zsyncmake writes, by the description of its format.
+QByteArray fullControlFile(const QByteArray &app, const QByteArray &url, int size, int inRow, int shortSize, int longSize) {
+    QByteArray text = controlFile(app, url);
+    text.truncate(text.indexOf("\n\n"));
+    text.replace("Blocksize: 2048", "Blocksize: " + QByteArray::number(size) + "\nHash-Lengths: " + QByteArray::number(inRow)
+                 + ',' + QByteArray::number(shortSize) + ',' + QByteArray::number(longSize));
+    text += "\n\n";
+    for (qsizetype start = 0; start < app.size(); start += size) {
+        QByteArray block = app.mid(start, size);
+        block.append(size - block.size(), 0);
+        quint16 sums[2] = {0, 0};
+        for (int i = 0; i < size; ++i) {
+            sums[0] += uchar(block[i]);
+            sums[1] += quint16((size - i) * uchar(block[i]));
+        }
+        const char sum4[] = {char(sums[0] >> 8), char(sums[0]), char(sums[1] >> 8), char(sums[1])};
+        const QByteArray sum(sum4, 4);
+        text += sum.right(shortSize) + QCryptographicHash::hash(block, QCryptographicHash::Md4).left(longSize);
+    }
+    return text;
+}
+
+QByteArray noise(qsizetype size, quint32 seed) {
+    QByteArray data(size, 0);
+    QRandomGenerator random(seed);
+    for (char &c : data)
+        c = char(random.generate());
+    return data;
 }
 
 void drag(QQuickWindow *window, QPoint from, QPoint to) {
@@ -488,7 +530,15 @@ private slots:
         QCOMPARE(server.asked.size(), count);
     }
 
+    void updatesARealApp_data() {
+        QTest::addColumn<bool>("almostNew");
+        QTest::newRow("from an older version") << false;
+        // Nearly all of it is here, so the real server is asked for pieces.
+        QTest::newRow("from nearly the same") << true;
+    }
+
     void updatesARealApp() {
+        QFETCH(bool, almostNew);
         // An old version and the newest one: "old=new".
         const QString real = qEnvironmentVariable("DROPWELL_LIVE_APP");
         if (real.isEmpty())
@@ -496,17 +546,132 @@ private slots:
         QTemporaryDir dir;
         const QByteArray newest = bytes(real.section('=', 1));
         const Library library(dir.filePath("Applications"), dir.filePath("data"));
-        QCOMPARE(library.install(AppImage::read(real.section('=', 0, 0)), true), QString());
+        QString old = real.section('=', 0, 0);
+        if (almostNew) {
+            old = dir.filePath("almost");
+            QVERIFY(write(old, newest.left(5'000'000) + noise(100'000, 1) + newest.mid(5'050'000)));
+        }
+        QCOMPARE(library.install(AppImage::read(old), true), QString());
         const Library::Entry entry = library.entries().first();
         qInfo() << AppImage::updateAddress(entry.file);
         Updates updates(library, dir.filePath("conf"));
         updates.check(true);
         QTRY_COMPARE_WITH_TIMEOUT(updates.found().size(), 1, 30000);
+        updates.prepare(entry.id);
+        QTRY_VERIFY_WITH_TIMEOUT(updates.found().value(entry.id).toMap().value("prepared").toBool(), 30000);
         qInfo() << updates.found();
+        if (almostNew)
+            QVERIFY(updates.found().value(entry.id).toMap().contains("part"));
         QSignalSpy installed(&updates, &Updates::installed);
         updates.update(entry.id);
         QTRY_COMPARE_WITH_TIMEOUT(installed.count(), 1, 60000);
-        QCOMPARE(bytes(entry.file), newest);
+        QVERIFY(bytes(entry.file) == newest);
+    }
+
+    void rebuildsAFileFromAnother_data() {
+        QTest::addColumn<QByteArray>("before");
+        QTest::addColumn<QByteArray>("after");
+        QTest::addColumn<qint64>("most");
+        const QByteArray a = noise(200000, 1), b = noise(150001, 2), c = noise(3000, 3), zeros(300000, 0);
+        QTest::newRow("same") << a << a << qint64(0);
+        QTest::newRow("shifted") << a + b << c + a + c + b << qint64(3 * 2048 + 2 * 3000 + 8192);
+        QTest::newRow("shorter") << a + c + b << a + b << qint64(3 * 2048);
+        QTest::newRow("swapped") << a + b << b + a << qint64(4 * 2048);
+        QTest::newRow("zeros") << zeros << zeros + a + zeros << qint64(a.size() + 3 * 2048);
+        QTest::newRow("nothing alike") << a << b << qint64(b.size());
+        QTest::newRow("from nothing") << QByteArray() << c << qint64(c.size());
+        QTest::newRow("tiny") << QByteArray("abc") << QByteArray("abc") << qint64(0);
+    }
+
+    void rebuildsAFileFromAnother() {
+        QFETCH(QByteArray, before);
+        QFETCH(QByteArray, after);
+        QFETCH(qint64, most);
+        const int kinds[][3] = {{2, 2, 5}, {1, 4, 16}, {2, 3, 4}, {1, 3, 8}};
+        for (const auto &kind : kinds) {
+            const auto control = delta::Control::read(fullControlFile(after, "x", 2048, kind[0], kind[1], kind[2]));
+            QVERIFY(control);
+            const delta::Plan plan = delta::compare(*control, before);
+            QVERIFY2(plan.toFetch <= most, qPrintable(QString::number(plan.toFetch)));
+            QTemporaryDir dir;
+            QFile file(dir.filePath("new"));
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            QVERIFY(delta::copyKnown(plan, before, file));
+            for (const delta::Range &range : plan.missing) {
+                QVERIFY(file.seek(range.start));
+                file.write(after.mid(range.start, range.end - range.start));
+            }
+            file.close();
+            QVERIFY(bytes(file.fileName()) == after);
+        }
+    }
+
+    void refusesBrokenControlFiles() {
+        const QByteArray good = fullControlFile(noise(10000, 1), "x", 2048, 2, 2, 5);
+        QVERIFY(delta::Control::read(good));
+        QVERIFY(!delta::Control::read(good.chopped(1)));
+        QVERIFY(!delta::Control::read(good + 'x'));
+        QVERIFY(!delta::Control::read("zsync: 1\n"));
+        for (const auto &[from, to] : {std::pair<QByteArray, QByteArray>{"Blocksize: 2048", "Blocksize: 0"},
+                                       {"Length: 10000", "Length: 99999999999999"}, {"2,2,5", "2,0,5"}, {"2,2,5", "2,2,99"}})
+            QVERIFY(!delta::Control::read(QByteArray(good).replace(from, to)));
+    }
+
+    void comparesALargeFileQuickly() {
+        const QByteArray before = noise(100'000'000, 1);
+        const QByteArray after = before.left(30'000'000) + noise(5'000'000, 2) + before.mid(33'333'333);
+        const auto control = delta::Control::read(fullControlFile(after, "x", 4096, 2, 3, 5));
+        QElapsedTimer timer;
+        timer.start();
+        const delta::Plan plan = delta::compare(*control, before);
+        qInfo() << timer.elapsed() << "ms, to fetch" << plan.toFetch;
+        QVERIFY(plan.toFetch < 5'100'000);
+        QVERIFY(timer.elapsed() < 20000);
+    }
+
+    void fetchesOnlyWhatIsNew() {
+        QTemporaryDir dir;
+        Server server;
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        const QByteArray address = "zsync|" + server.address().toUtf8() + "/a.zsync";
+        // What follows the packed files is ignored, so it can stand for an app.
+        const QByteArray large = noise(3'000'000, 1), fresh = noise(200'000, 2);
+        const QByteArray newer = bytes(appImage(dir, "new", {}, {}, {}, address, "2.0")) + large.left(1'000'000) + fresh
+            + large.mid(1'000'000);
+        const QString old = appImage(dir, "old", {}, {}, {}, address);
+        QVERIFY(write(old, bytes(old) + large));
+        QCOMPARE(library.install(AppImage::read(old), true), QString());
+        const QString file = library.entries().first().file;
+        const QByteArray before = bytes(file);
+        server.pages["/a.zsync"] = fullControlFile(newer, "a.AppImage", 2048, 2, 2, 5);
+        server.pages["/a.AppImage"] = newer;
+
+        // A server that can't send parts: nothing is fetched unasked.
+        Updates updates(library, dir.filePath("conf"), "unsquashfs", {}, true);
+        updates.check(true);
+        QTRY_COMPARE(updates.found().size(), 1);
+        updates.prepare("field-notes");
+        QTRY_VERIFY(updates.found().value("field-notes").toMap().value("prepared").toBool());
+        QVERIFY(updates.found().value("field-notes").toMap().contains("part"));
+        updates.update("field-notes");
+        QTRY_COMPARE(updates.problems().size(), 1);
+        QVERIFY(!updates.found().value("field-notes").toMap().contains("part"));
+        QCOMPARE(bytes(file), before);
+        QCOMPARE(QDir(library.folder()).entryList(QDir::Files | QDir::Hidden).size(), 1);
+
+        // One that can, without waiting for the sizes first.
+        server.ranges = true;
+        Updates again(library, dir.filePath("conf"), "unsquashfs", {}, true);
+        again.check();
+        QTRY_COMPARE(again.found().size(), 1);
+        QSignalSpy installed(&again, &Updates::installed);
+        server.sent = 0;
+        again.update("field-notes");
+        QTRY_COMPARE(installed.count(), 1);
+        QVERIFY(bytes(file) == newer);
+        QCOMPARE(library.entries().first().version, QString("2.0"));
+        qInfo() << "sent" << server.sent << "of" << newer.size();
+        QVERIFY(server.sent < 300'000);
     }
 
     void takesUpdatesOnlyOverSafeConnections() {
