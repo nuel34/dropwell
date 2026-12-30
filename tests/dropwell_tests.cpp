@@ -713,6 +713,35 @@ private slots:
         QCOMPARE(QDir(library.folder()).entryList(QDir::Files | QDir::Hidden).size(), 1);
     }
 
+    void noticesWhenAnAppUpdatedItself() {
+        QTemporaryDir dir;
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        AppImage app = AppImage::read(appImage(dir, "Notes.AppImage"));
+        app.origin = "notes.example";
+        QCOMPARE(library.install(app, true), QString());
+        const Library::Entry before = library.entries().first();
+        QVERIFY(before.changed.isEmpty());
+
+        // Half written at first, then whole.
+        const QByteArray newer = bytes(appImage(dir, "new", {}, {}, {}, {}, "1.10"));
+        QVERIFY(write(before.file, newer.left(100)));
+        QVERIFY(!library.entries().first().changed.isEmpty());
+        Backend backend(library);
+        QTest::qWait(200);
+        QCOMPARE(library.entries().first().version, QString("1.2.3"));
+        QVERIFY(write(before.file, newer));
+        backend.refresh();
+        QTRY_COMPARE(backend.apps().first().toMap().value("version").toString(), QString("1.10"));
+
+        const Library::Entry after = library.entries().first();
+        QVERIFY(after.changed.isEmpty());
+        QCOMPARE(after.name, before.name);
+        QCOMPARE(after.origin, QString("notes.example"));
+        QCOMPARE(after.installed, before.installed);
+        QVERIFY(after.updated.isValid());
+        QVERIFY(bytes(after.file) == newer);
+    }
+
     void leavesOtherFilesAlone() {
         QTemporaryDir dir;
         const Library library(dir.filePath("Applications"), dir.filePath("data"));

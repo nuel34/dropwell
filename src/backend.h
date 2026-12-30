@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QHash>
 #include <QObject>
 #include <QTemporaryDir>
 #include <QUrl>
@@ -53,5 +54,6 @@ private:
     QString m_state;
     QString m_error;
     QVariantList m_apps;
+    QHash<QString, QString> m_readAgain; // by app, the changed file that was looked at
     int m_turn = 0;
 };
