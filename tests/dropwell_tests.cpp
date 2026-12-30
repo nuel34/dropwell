@@ -489,15 +489,14 @@ private slots:
     }
 
     void updatesARealApp() {
-        // Changed by one byte, the file is no longer the newest one.
+        // An old version and the newest one: "old=new".
         const QString real = qEnvironmentVariable("DROPWELL_LIVE_APP");
         if (real.isEmpty())
-            QSKIP("DROPWELL_LIVE_APP names no file");
+            QSKIP("DROPWELL_LIVE_APP names no files");
         QTemporaryDir dir;
-        const QByteArray newest = bytes(real);
-        QVERIFY(write(dir.filePath("app"), newest + 'x'));
+        const QByteArray newest = bytes(real.section('=', 1));
         const Library library(dir.filePath("Applications"), dir.filePath("data"));
-        QCOMPARE(library.install(AppImage::read(dir.filePath("app")), true), QString());
+        QCOMPARE(library.install(AppImage::read(real.section('=', 0, 0)), true), QString());
         const Library::Entry entry = library.entries().first();
         qInfo() << AppImage::updateAddress(entry.file);
         Updates updates(library, dir.filePath("conf"));
