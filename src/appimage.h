@@ -27,5 +27,7 @@ struct AppImage {
     bool needsOldFuse = false;
     bool toolMissing = false; // unsquashfs, which reads what is inside
 
+    // Where its maker says newer versions are, or nothing.
+    static QString updateAddress(const QString &path);
     static AppImage read(const QString &path, const QString &unsquashfs = "unsquashfs");
 };

@@ -29,6 +29,8 @@ public:
 
     Q_INVOKABLE void read(const QUrl &file);
     Q_INVOKABLE void install();
+    // What becomes of the downloaded file, once the app is installed.
+    Q_INVOKABLE void answerDownload(bool trash);
     Q_INVOKABLE void openInstalled();
     Q_INVOKABLE void showApplications();
     Q_INVOKABLE void open(const QString &id);
@@ -38,6 +40,7 @@ public:
 signals:
     void changed();
     void appsChanged();
+    void removing(const QString &id);
 
 private:
     void set(const QString &state, const QString &error = {});

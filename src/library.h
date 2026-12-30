@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QList>
 #include <QString>
 
@@ -17,6 +18,10 @@ public:
         QString version;
         QString icon; // a file, or empty
         QString file;
+        QString comment;
+        QString origin;
+        QDateTime installed;
+        QDateTime updated;
     };
 
     // Tests pass folders of their own.

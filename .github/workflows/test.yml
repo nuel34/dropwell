@@ -43,6 +43,13 @@ jobs:
           chmod 644 /apps/*
       - name: Test
         run: su tester -c 'LANG=C.UTF-8 DROPWELL_REAL_APPS="/apps/tool.AppImage=appimagetool /apps/localsend.AppImage=LocalSend" bin/test -V'
+      - name: Update a real app
+        if: matrix.name == 'Arch'
+        run: |
+          # GitHub answers only so many questions an hour from one address.
+          left=$(curl -fsSL https://api.github.com/rate_limit | grep -m1 -o '"remaining": *[0-9]*' | grep -o '[0-9]*$')
+          if [[ $left -lt 3 ]]; then echo "::warning::GitHub answers no more questions for now, so this was not tested"; exit 0; fi
+          su tester -c 'LANG=C.UTF-8 QT_QPA_PLATFORM=offscreen DROPWELL_LIVE_APP=/apps/tool.AppImage build/dropwell_tests updatesARealApp'
       - name: Install and remove
         run: |
           su - tester -c "cd '$PWD' && ./install.sh && test -x ~/.local/bin/dropwell && desktop-file-validate ~/.local/share/applications/dropwell.desktop && ./install.sh --remove && ! test -e ~/.local/bin/dropwell"

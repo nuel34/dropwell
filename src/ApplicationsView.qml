@@ -8,12 +8,22 @@ Item {
     property alias current: grid.currentIndex
     readonly property var chosen: grid.currentIndex >= 0 ? backend.apps[grid.currentIndex] : undefined
     signal removeAsked(var app)
+    signal infoAsked(string id)
 
     Label {
         id: heading
         anchors { top: parent.top; topMargin: 24; left: parent.left; leftMargin: 32 }
         text: qsTr("Applications")
         font.pixelSize: 20
+    }
+    Switch {
+        objectName: "updatesSwitch"
+        anchors { verticalCenter: heading.verticalCenter; right: parent.right; rightMargin: 24 }
+        visible: backend.apps.length > 0
+        focusPolicy: Qt.NoFocus
+        text: qsTr("Look for updates")
+        checked: updates.enabled
+        onToggled: updates.enabled = checked
     }
 
     Label {
@@ -81,7 +91,9 @@ Item {
                 drag.onActiveChanged: grid.lifted = drag.active
                 drag.smoothed: false
                 onPressed: grid.currentIndex = cell.index
-                onDoubleClicked: backend.open(cell.modelData.id)
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                onClicked: mouse => { if (mouse.button === Qt.RightButton) root.infoAsked(cell.modelData.id) }
+                onDoubleClicked: mouse => { if (mouse.button === Qt.LeftButton) backend.open(cell.modelData.id) }
                 onReleased: {
                     const app = cell.modelData;
                     const thrown = trash.containsDrag;
@@ -90,6 +102,29 @@ Item {
                     if (thrown)
                         root.removeAsked(app);
                 }
+            }
+            // A newer version waits.
+            Rectangle {
+                objectName: "badge-" + cell.modelData.id
+                visible: updates.found[cell.modelData.id] !== undefined && !bar.visible && !grab.drag.active
+                x: icon.homeX + 48; y: 8
+                width: 26; height: 26; radius: 13
+                color: theme.accent
+                border { width: 2; color: theme.background }
+                Label {
+                    anchors.centerIn: parent
+                    text: "↑"
+                    color: theme.accentForeground
+                    font { pixelSize: 14; bold: true }
+                }
+                MouseArea { anchors.fill: parent; onClicked: { grid.currentIndex = cell.index; root.infoAsked(cell.modelData.id) } }
+            }
+            ProgressBar {
+                id: bar
+                anchors { top: parent.top; topMargin: 114; horizontalCenter: parent.horizontalCenter }
+                width: 72
+                visible: updates.progress[cell.modelData.id] !== undefined
+                value: updates.progress[cell.modelData.id] || 0
             }
         }
     }
@@ -102,7 +137,7 @@ Item {
         opacity: backend.error ? 1 : 0.65
         color: backend.error && theme.colors.red ? theme.colors.red : theme.foreground
         text: backend.error ? backend.error
-            : backend.apps.length > 0 ? qsTr("Double-click an app to open it, or drag it to the trash to remove it.") : ""
+            : backend.apps.length > 0 ? qsTr("Double-click an app to open it, right-click it for details, or drag it to the trash to remove it.") : ""
     }
 
     Item {

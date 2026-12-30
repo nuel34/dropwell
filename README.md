@@ -11,7 +11,8 @@ installed.
 
 - Puts the app in your launcher, with its real name and picture
 - Drag an app to the trash to remove it
-- Opening a newer version replaces the old one
+- Tells you when a newer version is out, and puts it in place with one click
+- Shows what is known about each app: version, size, where it came from and when
 - Never asks for a password: apps go into your own home folder
 - Shows where the file was downloaded from, when your browser noted it, and never runs an
   app before you open it
@@ -42,11 +43,25 @@ the new version and run the same command again.
 2. Open the file in your file manager, or drop it on the Dropwell window.
 3. Drag the app onto **Applications**, or press Enter.
 
-The app is now in your launcher. You can delete the file you downloaded.
+The app is now in your launcher. Dropwell asks whether to move the file you downloaded to
+the trash, since you no longer need it.
 
 Nobody checks AppImages for you, so only install those from a maker you trust.
 
-## 4. Remove an app
+## 4. Update an app
+
+Open **Dropwell**. An app with an arrow on its picture has a newer version. Click the
+arrow to see how large the download is, then click **Update**. If the app is open, close
+it and open it again to use the new version.
+
+- Dropwell looks once a day, when you open it, and reads only a little for each app. Press
+  F5 to look right away, or switch off **Look for updates** to stop it.
+- This works for apps whose maker wrote an update address into the file. For any other
+  app, download the new version and open it: it replaces the one you have.
+- An update comes from the address in the app you already have, over a secure connection,
+  and is checked for damage before it replaces anything.
+
+## 5. Remove an app
 
 Open **Dropwell** from your launcher and drag the app onto the trash, or select it and
 press Delete. It goes to your desktop's trash, so you can still get it back. The app's
@@ -56,7 +71,9 @@ own settings and your documents are kept.
 
 | Key | What it does |
 |---|---|
-| Enter or Space | Install the app that is shown, or open the selected one |
+| Enter | Install the app that is shown, or open the selected one |
+| Space | Show what is known about the selected app |
+| F5 | Look for updates now |
 | Arrow keys | Select an app |
 | Delete | Move the selected app to the trash |
 | Esc | Back to Applications, or close |
@@ -70,6 +87,7 @@ own settings and your documents are kept.
 | Your apps | `~/Applications` |
 | Launcher entries | `~/.local/share/applications/dropwell-*.desktop` |
 | Pictures | `~/.local/share/dropwell/icons` |
+| Settings | `~/.config/dropwell/dropwell.conf` |
 
 ## If something goes wrong
 

@@ -26,10 +26,10 @@ for tool in cmake c++ unsquashfs; do
   fi
 done
 
-cmake -S "$root" -B "$root/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF >/dev/null
-cmake --build "$root/build" -j"$(nproc)" --target dropwell
+cmake -S "$root" -B "$root/build/install" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF >/dev/null
+cmake --build "$root/build/install" -j"$(nproc)" --target dropwell
 
-install -Dm755 "$root/build/dropwell" "$prefix/bin/dropwell"
+install -Dm755 "$root/build/install/dropwell" "$prefix/bin/dropwell"
 install -Dm644 "$root/share/dropwell.svg" "$icon"
 mkdir -p "$(dirname "$entry")"
 # The full path, since not every desktop looks for programs in ~/.local/bin.
