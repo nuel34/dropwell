@@ -1,0 +1,54 @@
+#pragma once
+
+#include <QObject>
+#include <QTemporaryDir>
+#include <QUrl>
+#include <QVariant>
+
+#include "appimage.h"
+#include "library.h"
+
+// What the window shows: one app that waits to be installed, and those that
+// already are.
+class Backend : public QObject {
+    Q_OBJECT
+    // "" (no app), "reading", "ready", "installing", "done" or "failed"
+    Q_PROPERTY(QString state READ state NOTIFY changed)
+    Q_PROPERTY(QVariantMap app READ app NOTIFY changed)
+    Q_PROPERTY(QString error READ error NOTIFY changed)
+    Q_PROPERTY(QVariantList apps READ apps NOTIFY appsChanged)
+
+public:
+    explicit Backend(const Library &library = Library(), const QString &unsquashfs = "unsquashfs",
+                     QObject *parent = nullptr);
+
+    QString state() const { return m_state; }
+    QVariantMap app() const { return m_shown; }
+    QString error() const { return m_error; }
+    QVariantList apps() const { return m_apps; }
+
+    Q_INVOKABLE void read(const QUrl &file);
+    Q_INVOKABLE void install();
+    Q_INVOKABLE void openInstalled();
+    Q_INVOKABLE void showApplications();
+    Q_INVOKABLE void open(const QString &id);
+    Q_INVOKABLE void remove(const QString &id);
+    Q_INVOKABLE void refresh();
+
+signals:
+    void changed();
+    void appsChanged();
+
+private:
+    void set(const QString &state, const QString &error = {});
+
+    Library m_library;
+    QString m_unsquashfs;
+    QTemporaryDir m_folder; // for the icon of an app that isn't installed yet
+    AppImage m_app;
+    QVariantMap m_shown;
+    QString m_state;
+    QString m_error;
+    QVariantList m_apps;
+    int m_turn = 0;
+};

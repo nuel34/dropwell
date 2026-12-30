@@ -1,0 +1,12 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="AccentButton.qml">AccentButton.qml</file>
+        <file alias="AppIcon.qml">AppIcon.qml</file>
+        <file alias="ApplicationsView.qml">ApplicationsView.qml</file>
+        <file alias="FolderIcon.qml">FolderIcon.qml</file>
+        <file alias="InstallView.qml">InstallView.qml</file>
+        <file alias="Main.qml">Main.qml</file>
+        <file alias="dropwell.svg">../share/dropwell.svg</file>
+        <file alias="i18n/en.json">i18n/en.json</file>
+    </qresource>
+</RCC>

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Dropwell
+Comment=Install apps by dragging them into Applications
+Exec=dropwell %f
+Icon=dropwell
+Terminal=false
+Categories=Utility;
+MimeType=application/vnd.appimage;application/x-iso9660-appimage;
+StartupWMClass=dropwell

@@ -1,0 +1,48 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Arch
+            image: archlinux:latest
+            install: pacman -Syu --noconfirm --needed base-devel cmake qt6-base qt6-declarative qt6-svg squashfs-tools desktop-file-utils ttf-dejavu curl
+          - name: Fedora
+            image: fedora:latest
+            install: dnf install -y gcc-c++ cmake qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg squashfs-tools desktop-file-utils dejavu-sans-fonts curl
+          - name: Debian
+            image: debian:stable
+            install: apt-get update && apt-get install -y g++ cmake qt6-base-dev qt6-declarative-dev qt6-svg-plugins qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-shapes qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtqml-workerscript squashfs-tools desktop-file-utils fonts-dejavu-core curl
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install what the README names
+        run: ${{ matrix.install }}
+      - name: Set up a user
+        run: useradd -m tester && chown -R tester .
+      - name: Download real apps
+        run: |
+          mkdir /apps
+          curl -fsSL -o /apps/tool.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          curl -fsSL -o /apps/localsend.AppImage https://github.com/localsend/localsend/releases/download/v1.17.0/LocalSend-1.17.0-linux-x86-64.AppImage
+          chmod 644 /apps/*
+      - name: Test
+        run: su tester -c 'LANG=C.UTF-8 DROPWELL_REAL_APPS="/apps/tool.AppImage=appimagetool /apps/localsend.AppImage=LocalSend" bin/test -V'
+      - name: Install and remove
+        run: |
+          su - tester -c "cd '$PWD' && ./install.sh && test -x ~/.local/bin/dropwell && desktop-file-validate ~/.local/share/applications/dropwell.desktop && ./install.sh --remove && ! test -e ~/.local/bin/dropwell"

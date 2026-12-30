@@ -1,0 +1,219 @@
+#include "appimage.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QTemporaryDir>
+#include <QUrl>
+#include <QtEndian>
+
+#include <sys/resource.h>
+#include <sys/xattr.h>
+
+namespace {
+
+constexpr qint64 largestText = 64 * 1024;
+constexpr qint64 largestIcon = 4 * 1024 * 1024;
+
+// The files are packed right behind the program that unpacks them, which ends
+// with its table of sections.
+struct Program {
+    bool valid = false;
+    quint16 machine = 0;
+    qint64 end = 0;
+};
+
+Program readProgram(QFile &file) {
+    Program program;
+    const QByteArray head = file.read(64);
+    if (head.size() < 64 || !head.startsWith("\x7f" "ELF") || head[5] != 1 || head.mid(8, 2) != "AI")
+        return program;
+    const auto *data = reinterpret_cast<const uchar *>(head.constData());
+    const bool wide = head[4] == 2;
+    program.machine = qFromLittleEndian<quint16>(data + 18);
+    const quint64 table = wide ? qFromLittleEndian<quint64>(data + 40) : qFromLittleEndian<quint32>(data + 32);
+    const quint64 entry = qFromLittleEndian<quint16>(data + (wide ? 58 : 46));
+    const quint64 count = qFromLittleEndian<quint16>(data + (wide ? 60 : 48));
+    if (table > quint64(file.size()))
+        return program;
+    program.end = qint64(table + entry * count);
+    program.valid = true;
+    return program;
+}
+
+bool runsHere(quint16 machine) {
+#if defined(__x86_64__)
+    return machine == 62 || machine == 3;
+#elif defined(__aarch64__)
+    return machine == 183;
+#else
+    Q_UNUSED(machine)
+    return true;
+#endif
+}
+
+bool unpack(const QString &tool, const QString &file, qint64 offset, const QString &folder, const QStringList &names) {
+    QProcess process;
+    // A file made to fill the disk stops here instead.
+    process.setChildProcessModifier([] {
+        const rlimit limit{64 * 1024 * 1024, 64 * 1024 * 1024};
+        setrlimit(RLIMIT_FSIZE, &limit);
+    });
+    process.setStandardOutputFile(QProcess::nullDevice());
+    process.setStandardErrorFile(QProcess::nullDevice());
+    process.start(tool, QStringList{"-no-progress", "-no-xattrs", "-force", "-offset", QString::number(offset),
+                                    "-dest", folder, file} + names);
+    if (!process.waitForStarted(3000))
+        return false;
+    if (!process.waitForFinished(15000)) {
+        process.kill();
+        process.waitForFinished(1000);
+    }
+    return true;
+}
+
+// Only what is a plain file inside the folder: a link, or a folder on the way
+// that is one, could point at the user's own files.
+QByteArray contents(const QString &folder, const QString &path, qint64 limit) {
+    const QFileInfo info(path);
+    if (!info.canonicalFilePath().startsWith(QFileInfo(folder).canonicalFilePath() + '/'))
+        return {};
+    QFile file(path);
+    if (info.isSymLink() || !info.isFile() || info.size() > limit || !file.open(QIODevice::ReadOnly))
+        return {};
+    return file.readAll();
+}
+
+QString plain(const QString &text, int longest = 200) {
+    QString clean;
+    for (const QChar c : text)
+        if (c.isPrint())
+            clean += c;
+    return clean.trimmed().left(longest);
+}
+
+QString nameFromFile(const QString &path) {
+    QString name = QFileInfo(path).completeBaseName();
+    // "Obsidian-1.8.4-x86_64" and "krita_5.2_amd64" hold more than the name.
+    static const QRegularExpression rest("[-_. ]v?(\\d+(\\.\\d+)+.*|x86[-_]64.*|amd64.*|aarch64.*|arm64.*|linux.*)$",
+                                         QRegularExpression::CaseInsensitiveOption);
+    name.remove(rest);
+    return plain(name.isEmpty() ? QFileInfo(path).completeBaseName() : name, 80);
+}
+
+QString originOf(const QString &path) {
+    QByteArray value(4096, 0);
+    const auto length = getxattr(QFile::encodeName(path).constData(), "user.xdg.origin.url", value.data(), value.size());
+    return length > 0 ? QUrl(QString::fromUtf8(value.left(length))).host() : QString();
+}
+
+void describe(AppImage &app, const QString &entry) {
+    bool inEntry = false;
+    for (const QString &line : entry.split('\n')) {
+        if (line.startsWith('[')) {
+            inEntry = line.trimmed() == "[Desktop Entry]";
+            continue;
+        }
+        const qsizetype at = line.indexOf('=');
+        if (!inEntry || at < 0)
+            continue;
+        const QString key = line.left(at).trimmed();
+        const QString value = plain(line.mid(at + 1), 4000);
+        if (key == "Name" && !value.isEmpty())
+            app.name = value.left(80);
+        else if (key == "Comment")
+            app.comment = value.left(200);
+        else if (key == "X-AppImage-Version")
+            app.version = value.left(40);
+        else if (key == "Categories")
+            app.categories = value;
+        else if (key == "MimeType")
+            app.mimeTypes = value;
+        else if (key == "StartupWMClass")
+            app.windowClass = value;
+        else if (key == "Exec") {
+            // The program itself is replaced, so only what it is given matters.
+            for (const QString &word : value.split(' ', Qt::SkipEmptyParts).mid(1)) {
+                static const QRegularExpression known("^(%[fFuU]|--?[A-Za-z0-9][-A-Za-z0-9=_,.]*)$");
+                if (known.match(word).hasMatch())
+                    app.arguments << word;
+            }
+        }
+    }
+}
+
+QString kindOf(const QByteArray &icon) {
+    if (icon.startsWith("\x89PNG"))
+        return "png";
+    return icon.left(4096).contains("<svg") ? "svg" : QString();
+}
+
+} // namespace
+
+AppImage AppImage::read(const QString &path, const QString &unsquashfs) {
+    AppImage app;
+    const QFileInfo info(path);
+    app.path = info.absoluteFilePath();
+    app.size = info.size();
+    app.name = nameFromFile(path);
+    app.origin = originOf(path);
+
+    QFile file(path);
+    if (!info.isFile() || !file.open(QIODevice::ReadOnly)) {
+        app.problem = NotFound;
+        return app;
+    }
+    const Program program = readProgram(file);
+    if (!program.valid) {
+        app.problem = NotAnAppImage;
+        return app;
+    }
+    if (!runsHere(program.machine)) {
+        app.problem = OtherProcessor;
+        return app;
+    }
+    file.seek(0);
+    app.needsOldFuse = file.read(qMin(program.end, qint64(8 * 1024 * 1024))).contains("libfuse.so.2");
+    file.seek(program.end);
+    const QByteArray start = file.read(4);
+    file.close();
+    if (start != "hsqs")
+        return app;
+
+    const QTemporaryDir folder;
+    const QString inside = folder.filePath("app");
+    app.toolMissing = !unpack(unsquashfs, app.path, program.end, inside, {"*.desktop", ".DirIcon", "*.png", "*.svg"});
+    const QDir top(inside);
+    // Either may be a link to a file deeper inside, which is fetched then.
+    const auto follow = [&](QString name, qint64 limit) {
+        for (int step = 0; step < 5; ++step) {
+            const QFileInfo found(top.filePath(name));
+            if (!found.isSymLink())
+                return contents(inside, found.filePath(), limit);
+            name = top.relativeFilePath(QDir::cleanPath(found.symLinkTarget()));
+            if (name.startsWith(".."))
+                break;
+            unpack(unsquashfs, app.path, program.end, inside, {name});
+        }
+        return QByteArray();
+    };
+    const QStringList entries = top.entryList({"*.desktop"}, QDir::Files | QDir::System);
+    if (!entries.isEmpty()) {
+        const QByteArray entry = follow(entries.first(), largestText);
+        app.described = !entry.isEmpty();
+        describe(app, QString::fromUtf8(entry));
+    }
+    app.icon = follow(".DirIcon", largestIcon);
+    app.iconSuffix = kindOf(app.icon);
+    for (const QString &other : top.entryList({"*.svg", "*.png"}, QDir::Files)) {
+        if (!app.iconSuffix.isEmpty())
+            break;
+        app.icon = contents(inside, top.filePath(other), largestIcon);
+        app.iconSuffix = kindOf(app.icon);
+    }
+    if (app.iconSuffix.isEmpty())
+        app.icon.clear();
+    return app;
+}

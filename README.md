@@ -1,0 +1,92 @@
+<img src="share/dropwell.svg" width="112" alt="Dropwell logo">
+
+# Dropwell
+
+Install apps on Linux by dragging them into a folder, as on a Mac.
+
+Many Linux apps can be downloaded as one file, an **AppImage**. On its own such a file
+has no icon, isn't in your launcher, and has to be allowed to run by hand. Open it with
+Dropwell and you see the app beside your Applications folder. Drag it across, and it is
+installed.
+
+- Puts the app in your launcher, with its real name and picture
+- Drag an app to the trash to remove it
+- Opening a newer version replaces the old one
+- Never asks for a password: apps go into your own home folder
+- Shows where the file was downloaded from, when your browser noted it, and never runs an
+  app before you open it
+
+Dropwell installs AppImages only. Packages such as `.deb` and `.rpm` belong to your
+distribution's own software manager.
+
+## 1. Install the requirements
+
+| Distribution | Command |
+|---|---|
+| Arch | `sudo pacman -S --needed base-devel cmake qt6-base qt6-declarative qt6-svg squashfs-tools` |
+| Fedora | `sudo dnf install gcc-c++ cmake qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg squashfs-tools` |
+| Debian | `sudo apt install g++ cmake qt6-base-dev qt6-declarative-dev qt6-svg-plugins qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-shapes qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtqml-workerscript squashfs-tools` |
+
+## 2. Install Dropwell
+
+In the folder you downloaded Dropwell to, run:
+
+    ./install.sh
+
+It is installed for your user only. AppImages now open with Dropwell. To update, download
+the new version and run the same command again.
+
+## 3. Install an app
+
+1. Download the AppImage of an app from its maker's website.
+2. Open the file in your file manager, or drop it on the Dropwell window.
+3. Drag the app onto **Applications**, or press Enter.
+
+The app is now in your launcher. You can delete the file you downloaded.
+
+Nobody checks AppImages for you, so only install those from a maker you trust.
+
+## 4. Remove an app
+
+Open **Dropwell** from your launcher and drag the app onto the trash, or select it and
+press Delete. It goes to your desktop's trash, so you can still get it back. The app's
+own settings and your documents are kept.
+
+## Shortcuts
+
+| Key | What it does |
+|---|---|
+| Enter or Space | Install the app that is shown, or open the selected one |
+| Arrow keys | Select an app |
+| Delete | Move the selected app to the trash |
+| Esc | Back to Applications, or close |
+| ? | Show the shortcuts |
+| Q | Quit |
+
+## Where things are
+
+| What | Where |
+|---|---|
+| Your apps | `~/Applications` |
+| Launcher entries | `~/.local/share/applications/dropwell-*.desktop` |
+| Pictures | `~/.local/share/dropwell/icons` |
+
+## If something goes wrong
+
+- **An app does not start.** Run its file from a terminal to see why, for example
+  `~/Applications/Name.AppImage`.
+- **An app isn't in the launcher right away.** Some desktops only look for new apps when
+  you log in again.
+- **"This app was made for another kind of processor".** Look on the maker's website for
+  a file for your computer: `x86_64` or `amd64` for most PCs, `aarch64` or `arm64` for
+  ARM ones.
+
+## Remove Dropwell
+
+    ./install.sh --remove
+
+The apps you installed with it stay in `~/Applications` and keep working.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
