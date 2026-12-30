@@ -1,5 +1,6 @@
 #include <QDir>
 #include <QFile>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
@@ -193,6 +194,8 @@ QString appImage(const QTemporaryDir &dir, const QString &name, const QByteArray
     QFile::link(icon.isEmpty() ? "usr/share/notes.svg" : icon, inside + "/.DirIcon");
     if (!way.isEmpty())
         QFile::link(way, inside + "/way.svg");
+    if (QFileInfo::exists(dir.filePath("extra")))
+        QProcess::execute("cp", {"-r", dir.filePath("extra/."), inside});
     QProcess pack;
     pack.start("mksquashfs", {inside, packed, "-quiet", "-no-progress"});
     if (!pack.waitForFinished() || pack.exitCode() != 0)
@@ -247,6 +250,7 @@ private slots:
             QCOMPARE(app.problem, AppImage::None);
             QCOMPARE(app.name, file.section('=', 1));
             QVERIFY(!app.icon.isEmpty());
+            qInfo() << "width" << QImage::fromData(app.icon).width();
         }
     }
 
@@ -261,6 +265,25 @@ private slots:
             QCOMPARE(app.name, QString("Field Notes"));
             QVERIFY(!app.icon.contains("secret"));
         }
+    }
+
+    void picksTheSharpestPicture() {
+        QTemporaryDir dir;
+        const auto picture = [&](int width) {
+            QImage image(width, width, QImage::Format_RGB32);
+            image.fill(Qt::red);
+            return image;
+        };
+        // appImage() starts by emptying its folder, except for what is in extra/.
+        for (const int width : {128, 512}) {
+            const QString folder = dir.filePath(QString("extra/usr/share/icons/hicolor/%1x%1/apps").arg(width));
+            QVERIFY(QDir().mkpath(folder));
+            QVERIFY(picture(width).save(folder + "/notes.png"));
+        }
+        QVERIFY(picture(32).save(dir.filePath("extra/small.png")));
+        const AppImage app = AppImage::read(appImage(dir, "Notes.AppImage", {}, "small.png"));
+        QCOMPARE(app.iconSuffix, QString("png"));
+        QCOMPARE(QImage::fromData(app.icon).width(), 512);
     }
 
     void refusesWhatIsNoApp() {

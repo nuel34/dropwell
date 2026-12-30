@@ -131,7 +131,11 @@ void describe(AppImage &app, const QString &entry) {
             app.categories = value;
         else if (key == "MimeType")
             app.mimeTypes = value;
-        else if (key == "StartupWMClass")
+        else if (key == "Icon") {
+            static const QRegularExpression simple("^[A-Za-z0-9][A-Za-z0-9._-]*$");
+            if (simple.match(value).hasMatch())
+                app.iconName = value;
+        } else if (key == "StartupWMClass")
             app.windowClass = value;
         else if (key == "Exec") {
             // The program itself is replaced, so only what it is given matters.
@@ -148,6 +152,14 @@ QString kindOf(const QByteArray &icon) {
     if (icon.startsWith("\x89PNG"))
         return "png";
     return icon.left(4096).contains("<svg") ? "svg" : QString();
+}
+
+// How sharp a picture is: its width, or without end for a drawing.
+int widthOf(const QByteArray &icon) {
+    const QString kind = kindOf(icon);
+    if (kind == "svg")
+        return 1 << 20;
+    return kind == "png" && icon.size() > 24 ? qFromBigEndian<qint32>(icon.constData() + 16) : 0;
 }
 
 } // namespace
@@ -211,6 +223,20 @@ AppImage AppImage::read(const QString &path, const QString &unsquashfs) {
         if (!app.iconSuffix.isEmpty())
             break;
         app.icon = contents(inside, top.filePath(other), largestIcon);
+        app.iconSuffix = kindOf(app.icon);
+    }
+    // The one in front is often small, with larger ones deeper inside.
+    if (widthOf(app.icon) < 256 && !app.iconName.isEmpty()) {
+        const QString sizes = "usr/share/icons/hicolor";
+        unpack(unsquashfs, app.path, program.end, inside,
+               {sizes + "/*/apps/" + app.iconName + ".png", sizes + "/*/apps/" + app.iconName + ".svg"});
+        for (const QString &size : QDir(top.filePath(sizes)).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            for (const char *suffix : {".png", ".svg"}) {
+                const QByteArray icon = follow(sizes + '/' + size + "/apps/" + app.iconName + suffix, largestIcon);
+                if (widthOf(icon) > widthOf(app.icon))
+                    app.icon = icon;
+            }
+        }
         app.iconSuffix = kindOf(app.icon);
     }
     if (app.iconSuffix.isEmpty())

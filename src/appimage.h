@@ -20,6 +20,7 @@ struct AppImage {
     QString windowClass;
     QStringList arguments; // what the app wants on its command line
     QByteArray icon;
+    QString iconName;   // what the app calls its picture
     QString iconSuffix; // "png" or "svg"
     QString origin;     // the site it was downloaded from, if the browser wrote it down
     bool described = false; // false when only the file's name could be used
