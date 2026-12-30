@@ -12,7 +12,15 @@ Popup {
     readonly property bool updating: updates.progress[root.appId] !== undefined
     readonly property string problem: updates.problems[root.appId] || ""
 
+    readonly property string download: !root.newer ? ""
+        : !root.newer.prepared ? qsTr("working out how much…")
+        : root.newer.part ? qsTr("%1 instead of %2").arg(root.newer.part).arg(root.newer.size)
+        : root.newer.size
+
     function show(id) { root.appId = id; root.open(); }
+    // Only once someone looks: it takes a small download of its own.
+    onNewerChanged: if (opened && newer) updates.prepare(appId)
+    onOpened: if (newer) updates.prepare(appId)
     function date(value) {
         return value && !isNaN(value.getTime()) ? value.toLocaleString(Qt.locale(), Locale.ShortFormat) : "";
     }
@@ -85,8 +93,8 @@ Popup {
             text: root.updating ? qsTr("Updating…")
                 : root.problem ? root.problem
                 : !root.newer ? ""
-                : root.newer.version ? qsTr("A newer version is available: %1. Download: %2.").arg(root.newer.version).arg(root.newer.size)
-                : qsTr("A newer version is available. Download: %1.").arg(root.newer.size)
+                : root.newer.version ? qsTr("A newer version is available: %1. Download: %2.").arg(root.newer.version).arg(root.download)
+                : qsTr("A newer version is available. Download: %1.").arg(root.download)
         }
         ProgressBar {
             Layout.fillWidth: true
