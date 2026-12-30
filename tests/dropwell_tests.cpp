@@ -299,8 +299,9 @@ public:
                 sent += body.size();
                 socket->write("HTTP/1.1 " + status
                               + QByteArray("\r\nConnection: close\r\nContent-Length: ") + QByteArray::number(body.size())
-                              + "\r\n\r\n" + body);
-                socket->disconnectFromHost();
+                              + "\r\n\r\n" + (path == stopsHalfway ? body.left(body.size() / 2) : body));
+                if (path != stopsHalfway)
+                    socket->disconnectFromHost();
             });
             connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
         });
@@ -310,6 +311,7 @@ public:
     QMap<QString, QByteArray> pages;
     QStringList asked;
     bool ranges = false;
+    QString stopsHalfway; // a page of which the rest never comes
     qint64 sent = 0;
 };
 
@@ -737,6 +739,7 @@ private slots:
         QCOMPARE(library.install(AppImage::read(app), true), QString());
         server.pages["/a.zsync"] = controlFile(QByteArray(50 * 1024 * 1024, 'y'), "a.AppImage");
         server.pages["/a.AppImage"] = QByteArray(50 * 1024 * 1024, 'y');
+        server.stopsHalfway = "/a.AppImage";
         Updates updates(library, dir.filePath("conf"), "unsquashfs", {}, true);
         updates.check(true);
         QTRY_COMPARE(updates.found().size(), 1);
@@ -808,6 +811,10 @@ private slots:
             {"Coder-linux-x64/resources/app/resources/linux/code.png", png(256)}} << 0 << "Coder Studio" << "coder" << "1.5" << 256;
         QTest::newRow("only programs") << "setup-linux-x64-7.6.0.tar.gz" << Files{
             {"Chatter/Chatter", elf}, {"Chatter/Updater", elf}, {"Chatter/Helpers/Helper", elf}} << 0 << "Chatter" << "Chatter" << "7.6.0" << 0;
+        QTest::newRow("picture beside it") << "mix-4.5.0-linux-x64.tar.gz" << Files{
+            {"mix-4.5.0-linux-x64/mix", elf}, {"mix-4.5.0-linux-x64/mix-thumbnailer", elf}, {"mix-4.5.0-linux-x64/mix.png", png(200)},
+            {"mix-4.5.0-linux-x64/mix.desktop", "[Desktop Entry]\nName=Mix\nExec=mix %f\nIcon=mix\n"}}
+            << 0 << "Mix" << "mix" << "4.5.0" << 200;
         QTest::newRow("no folder") << "tool-2.1.tar.gz" << Files{{"tool", elf}, {"README", "x"}} << 0 << "tool" << "tool" << "2.1" << 0;
         QTest::newRow("source code") << "hello-2.12.tar.gz" << Files{
             {"hello-2.12/configure", "#!/bin/sh\n"}, {"hello-2.12/hello.c", "int"}} << int(AppImage::SourceCode) << "" << "" << "" << 0;

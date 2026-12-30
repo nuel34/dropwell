@@ -36,6 +36,8 @@ struct File {
 const QStringList textPatterns{"*.desktop", "*application.ini", "*/resources/app/product.json"};
 const QStringList iconPatterns{"*/apps/*.png", "*/apps/*.svg", "*/icons/default/*.png", "*/resources/linux/*.png",
                                "*/[Ii]con*/*/*.png"};
+// Only beside the program, since there can be thousands deeper inside.
+const QStringList topPatterns{"*.png", "*.svg", "*/*.png", "*/*.svg", "./*/*.png", "./*/*.svg"};
 
 QProcess *startTar(const QString &tar, const QStringList &arguments, QObject *parent) {
     auto *process = new QProcess(parent);
@@ -204,7 +206,8 @@ AppImage read(const QString &path, const QString &tar) {
     QObject processes;
     auto *list = startTar(tar, {"-tvf", app.path, "--numeric-owner", "--quoting-style=literal"}, &processes);
     auto *some = startTar(tar, QStringList{"-xf", app.path, "-C", folder.path(), "--no-same-owner", "--no-same-permissions",
-                                           "--wildcards", "--wildcards-match-slash"} + textPatterns + iconPatterns, &processes);
+                                           "--wildcards", "--wildcards-match-slash"} + textPatterns + iconPatterns
+                               + QStringList{"--no-wildcards-match-slash"} + topPatterns, &processes);
     if (!list->waitForStarted(3000)) {
         app.problem = AppImage::Unreadable;
         return app;
