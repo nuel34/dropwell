@@ -11,6 +11,17 @@ Item {
     readonly property bool hasApp: backend.app.name !== undefined
     readonly property bool done: backend.state === "done"
 
+    readonly property bool busy: ["installing", "reading", "unpacking"].includes(backend.state)
+
+    // What the main button does, and Enter.
+    function goOn() {
+        if (backend.otherArchive)
+            backend.passOn();
+        else if (root.done)
+            backend.openInstalled();
+        else
+            root.install();
+    }
     function install() {
         if (!root.ready)
             return;
@@ -43,7 +54,8 @@ Item {
         maximumLineCount: 2
         elide: Text.ElideRight
         font.pixelSize: 20
-        text: !root.hasApp ? (backend.state === "reading" ? qsTr("Looking at the app…") : qsTr("This can't be installed"))
+        text: !root.hasApp ? (backend.state === "reading" ? qsTr("Looking at the app…")
+                            : backend.state === "unpacking" ? qsTr("Unpacking…") : qsTr("This can't be installed"))
             : root.done ? qsTr("%1 is in Applications").arg(backend.app.name)
             : backend.state === "installing" ? qsTr("Installing %1…").arg(backend.app.name)
             : backend.app.installed ? qsTr("Drag %1 into Applications to replace the one you have").arg(backend.app.name)
@@ -168,21 +180,22 @@ Item {
                 flat: true
                 focusPolicy: Qt.NoFocus
                 Material.roundedScale: theme.radius
-                visible: backend.state !== "installing" && backend.state !== "reading"
+                visible: !root.busy
                 text: qsTr("Applications")
                 onClicked: backend.showApplications()
             }
             AccentButton {
                 objectName: "mainButton"
-                visible: root.ready || root.done
-                text: root.done ? qsTr("Open") : backend.app.installed ? qsTr("Replace") : qsTr("Install")
-                onClicked: root.done ? backend.openInstalled() : root.install()
+                visible: root.ready || root.done || backend.otherArchive
+                text: backend.otherArchive ? (backend.otherProgram ? qsTr("Open with %1").arg(backend.otherProgram) : qsTr("Unpack it here"))
+                    : root.done ? qsTr("Open") : backend.app.installed ? qsTr("Replace") : qsTr("Install")
+                onClicked: root.goOn()
             }
         }
     }
     BusyIndicator {
         anchors { bottom: footer.top; bottomMargin: 0; horizontalCenter: parent.horizontalCenter }
-        running: backend.state === "installing" || backend.state === "reading"
+        running: root.busy
         visible: running
         implicitWidth: 32; implicitHeight: 32
     }

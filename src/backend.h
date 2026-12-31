@@ -9,16 +9,20 @@
 #include <QVariant>
 
 #include "appimage.h"
+#include "handover.h"
 #include "library.h"
 
 // What the window shows: one app that waits to be installed, and those that
 // already are.
 class Backend : public QObject {
     Q_OBJECT
-    // "" (no app), "reading", "ready", "installing", "done" or "failed"
+    // "" (no app), "reading", "ready", "installing", "done", "failed" or "unpacking"
     Q_PROPERTY(QString state READ state NOTIFY changed)
     Q_PROPERTY(QVariantMap app READ app NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
+    // An archive without an app in it, which another program can still open.
+    Q_PROPERTY(bool otherArchive READ otherArchive NOTIFY changed)
+    Q_PROPERTY(QString otherProgram READ otherProgram NOTIFY changed)
     Q_PROPERTY(QVariantList apps READ apps NOTIFY appsChanged)
 
 public:
@@ -28,12 +32,16 @@ public:
     QString state() const { return m_state; }
     QVariantMap app() const { return m_shown; }
     QString error() const { return m_error; }
+    bool otherArchive() const { return m_state == "failed" && !m_other.isEmpty(); }
+    QString otherProgram() const { return m_program.name; }
     QVariantList apps() const { return m_apps; }
 
     Q_INVOKABLE void read(const QUrl &file);
     Q_INVOKABLE void install();
     // What becomes of the downloaded file, once the app is installed.
     Q_INVOKABLE void answerDownload(bool trash);
+    // Opens that archive with the other program, or else unpacks it.
+    Q_INVOKABLE void passOn();
     Q_INVOKABLE void openInstalled();
     Q_INVOKABLE void showApplications();
     Q_INVOKABLE void open(const QString &id);
@@ -41,6 +49,7 @@ public:
     Q_INVOKABLE void refresh();
 
 signals:
+    void passedOn();
     void changed();
     void appsChanged();
     void removing(const QString &id);
@@ -54,6 +63,8 @@ private:
     QString m_unsquashfs;
     QTemporaryDir m_folder; // for the icon of an app that isn't installed yet
     AppImage m_app;
+    QString m_other;
+    handover::Program m_program;
     QVariantMap m_shown;
     QString m_state;
     QString m_error;

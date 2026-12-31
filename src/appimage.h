@@ -7,7 +7,7 @@
 // What an app that isn't installed yet says about itself. It is read out of the file, and the
 // file is never run for it: nobody has agreed to that yet.
 struct AppImage {
-    enum Problem { None, NotFound, NotAnApp, OtherProcessor, SourceCode, SystemPackage, Unclear, Unreadable };
+    enum Problem { None, NotFound, NotAnApp, OtherProcessor, SourceCode, SystemPackage, Unclear, NoProgram, Unreadable };
 
     Problem problem = None;
     QString path;
