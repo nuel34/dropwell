@@ -40,7 +40,8 @@ the folder it is in:
 These are for 64-bit Intel and AMD processors. The release tells how to check that a file is
 genuine. For another system or processor, [build it yourself](#build-it-yourself).
 
-To update, download the new file and run the same command again.
+Dropwell tells you at the bottom of its window when a newer version of itself is out. To
+update, click **Download page**, download the new file and run the same command again.
 
 ## 2. Open files with Dropwell
 
@@ -100,8 +101,8 @@ Open **Dropwell**. An app with an arrow on its picture has a newer version. Clic
 arrow to see how large the download is, then click **Update**. If the app is open, close
 it and open it again to use the new version.
 
-- Dropwell looks once a day, when you open it, and reads only a little for each app. Press
-  F5 to look right away, or switch off **Look for updates** to stop it.
+- Dropwell looks once a day, when you open it, and reads only a little for each app and for
+  Dropwell itself. Press F5 to look right away, or switch off **Look for updates** to stop it.
 - Dropwell compares the new version with the one you have and downloads only what differs,
   when the maker's website allows it. How much that saves depends on the app.
 - Some apps update themselves. Dropwell notices, and shows their new version.

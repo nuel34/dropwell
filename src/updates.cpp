@@ -44,6 +44,12 @@ QVersionNumber numberOf(const QString &version) {
     return QVersionNumber::fromString(number.match(version).captured(1));
 }
 
+// Within the last day. A time still to come is from a clock that was wrong.
+bool isRecent(const QDateTime &last) {
+    const QDateTime time = QDateTime::currentDateTimeUtc();
+    return last.isValid() && last <= time && last.secsTo(time) < 24 * 60 * 60;
+}
+
 QByteArray readAll(const QString &path) {
     QFile file(path);
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
@@ -107,6 +113,7 @@ void Updates::setEnabled(bool enabled) {
         check(true);
     } else {
         m_offers.clear();
+        m_newDropwell.clear();
         emit changed();
     }
 }
@@ -144,13 +151,12 @@ QNetworkReply *Updates::get(const QUrl &url, const QByteArray &range) {
 void Updates::check(bool now) {
     if (!enabled())
         return;
-    const QDateTime time = QDateTime::currentDateTimeUtc();
+    checkDropwell(now);
     for (const Library::Entry &entry : m_library.entries()) {
         if (m_jobs.contains(entry.id) || m_progress.contains(entry.id))
             continue;
         const QString group = "checked/" + entry.id + '/';
-        const QDateTime last = m_settings.value(group + "time").toDateTime();
-        if (!now && last.isValid() && last <= time && last.secsTo(time) < 24 * 60 * 60) {
+        if (!now && isRecent(m_settings.value(group + "time").toDateTime())) {
             // What was found then is still good to show.
             const Offer offer{m_settings.value(group + "url").toUrl(), m_settings.value(group + "length").toLongLong(),
                               m_settings.value(group + "sha1").toByteArray(),
@@ -167,6 +173,41 @@ void Updates::check(bool now) {
         else if (!entry.folder.isEmpty())
             askMaker(entry);
     }
+}
+
+// Dropwell only tells about its own new version: a package belongs to the
+// system, so putting it in place takes the password it never asks for.
+void Updates::checkDropwell(bool now) {
+    if (m_ownVersion.isEmpty())
+        return;
+    if (!now && isRecent(m_settings.value("dropwell/time").toDateTime()))
+        return compareDropwell(m_settings.value("dropwell/version").toString());
+    const QUrl url(m_github + "/repos/nuel34/dropwell/releases/latest");
+    if (!allowed(url))
+        return;
+    auto *reply = get(url);
+    connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+        if (reply->bytesAvailable() > largestAnswer)
+            reply->abort();
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        if (reply->error() != QNetworkReply::NoError)
+            return;
+        const QString tag = QJsonDocument::fromJson(reply->readAll()).object()["tag_name"].toString();
+        m_settings.setValue("dropwell/time", QDateTime::currentDateTimeUtc());
+        m_settings.setValue("dropwell/version", tag.left(40));
+        compareDropwell(tag);
+    });
+}
+
+void Updates::compareDropwell(const QString &offered) {
+    static const QRegularExpression release("^v(\\d{1,6}(\\.\\d{1,6}){1,3})$");
+    const QString version = release.match(offered).captured(1);
+    const QString newer = enabled() && !version.isEmpty() && !isOlderOrSame(version, m_ownVersion) ? version : QString();
+    if (newer == m_newDropwell)
+        return;
+    m_newDropwell = newer;
+    emit changed();
 }
 
 // The address is one of the forms the AppImage specification lists.

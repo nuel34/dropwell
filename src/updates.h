@@ -25,6 +25,8 @@ class Updates : public QObject {
     Q_PROPERTY(QVariantMap found READ found NOTIFY changed)
     Q_PROPERTY(QVariantMap progress READ progress NOTIFY changed)
     Q_PROPERTY(QVariantMap problems READ problems NOTIFY changed)
+    // The version of Dropwell itself that is newer than this one, or nothing.
+    Q_PROPERTY(QString newDropwell READ newDropwell NOTIFY changed)
 
 public:
     // Tests pass a file and a server of their own, which has no certificate.
@@ -38,6 +40,9 @@ public:
     QVariantMap found() const;
     QVariantMap progress() const { return m_progress; }
     QVariantMap problems() const { return m_problems; }
+    QString newDropwell() const { return m_newDropwell; }
+    // Without this, only the apps are looked after.
+    void setOwnVersion(const QString &version) { m_ownVersion = version; }
 
     // Asks again only after a day, unless it has to be now.
     Q_INVOKABLE void check(bool now = false);
@@ -73,6 +78,8 @@ private:
     };
     struct Pieces;
 
+    void checkDropwell(bool now);
+    void compareDropwell(const QString &offered);
     void ask(const Library::Entry &entry, const QString &address);
     void askGitHub(const Library::Entry &entry, const QStringList &parts);
     // For apps that don't hold an address themselves.
@@ -105,4 +112,6 @@ private:
     QHash<QString, std::shared_ptr<Job>> m_jobs;
     QVariantMap m_progress;
     QVariantMap m_problems;
+    QString m_ownVersion;
+    QString m_newDropwell;
 };

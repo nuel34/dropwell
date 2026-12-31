@@ -756,6 +756,52 @@ private slots:
         QCOMPARE(server.asked.size(), count);
     }
 
+    void tellsAboutANewDropwell() {
+        QTemporaryDir dir;
+        Server server;
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        const QString page = "/repos/nuel34/dropwell/releases/latest";
+        const auto make = [&](const QString &version) {
+            auto updates = std::make_unique<Updates>(library, dir.filePath("conf"), "unsquashfs", server.address(), true);
+            updates->setOwnVersion(version);
+            return updates;
+        };
+        // No answer isn't remembered, so the next look asks again.
+        auto updates = make("0.9.0");
+        updates->check();
+        QTRY_COMPARE(server.asked.size(), 1);
+        QTest::qWait(150);
+        QCOMPARE(updates->newDropwell(), QString());
+
+        server.pages[page] = R"({"tag_name":"v0.10.0"})";
+        updates->check();
+        QTRY_COMPARE(updates->newDropwell(), QString("0.10.0"));
+        QCOMPARE(server.asked.size(), 2);
+        // Within a day it is remembered, and gone once Dropwell is updated.
+        updates = make("0.9.0");
+        updates->check();
+        QCOMPARE(updates->newDropwell(), QString("0.10.0"));
+        updates->setEnabled(false);
+        QCOMPARE(updates->newDropwell(), QString());
+        updates->check(true);
+        QTest::qWait(150);
+        QCOMPARE(server.asked.size(), 2);
+        make("0.9.0")->setEnabled(true);
+        for (const char *version : {"0.10.0", "0.11.0"}) {
+            updates = make(version);
+            updates->check();
+            QCOMPARE(updates->newDropwell(), QString());
+        }
+
+        // Only a plain version is shown.
+        updates = make("0.9.0");
+        updates->check();
+        QCOMPARE(updates->newDropwell(), QString("0.10.0"));
+        server.pages[page] = R"({"tag_name":"v9.0 <b>call us</b>"})";
+        updates->check(true);
+        QTRY_COMPARE(updates->newDropwell(), QString());
+    }
+
     void updatesARealApp_data() {
         QTest::addColumn<bool>("almostNew");
         QTest::newRow("from an older version") << false;
@@ -1820,7 +1866,9 @@ private slots:
         server.pages["/a.AppImage"] = newer;
         const QString path = appImage(dir, "Notes.AppImage", {}, {}, {}, address);
         Backend backend(library);
-        Updates updates(library, dir.filePath("conf"), "unsquashfs", {}, true);
+        server.pages["/repos/nuel34/dropwell/releases/latest"] = R"({"tag_name":"v2.0.0"})";
+        Updates updates(library, dir.filePath("conf"), "unsquashfs", server.address(), true);
+        updates.setOwnVersion("1.0.0");
         connect(&backend, &Backend::removing, &updates, &Updates::forget);
         connect(&updates, &Updates::installed, &backend, &Backend::refresh);
 
@@ -1841,6 +1889,10 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(window));
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
+
+        // A newer Dropwell shows, also before there are apps.
+        QTRY_VERIFY(item(window->contentItem(), "newDropwell")->isVisible());
+        QVERIFY(item(window->contentItem(), "getDropwell")->isVisible());
 
         // Dropped beside the folder, the app goes back and nothing happens.
         backend.read(QUrl::fromLocalFile(path));
