@@ -2,7 +2,7 @@
 Type=Application
 Name=Dropwell
 Comment=Install apps by dragging them into Applications
-Exec=dropwell %f
+Exec=dropwell %F
 Icon=dropwell
 Terminal=false
 Categories=Utility;

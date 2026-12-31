@@ -57,6 +57,13 @@ Nobody checks AppImages for you, so only install those from a maker you trust. W
 replace an app with one from another website, Dropwell warns you. It can't tell two projects
 on the same website, such as GitHub, apart.
 
+### Install several at once
+
+Drop several files on the window together, or open them together in your file manager.
+Dropwell lists the apps with their size and where they came from. Untick those you don't
+want, then click **Install**. Files that hold no app stay in the list with the reason. An app
+from another website than the one you have starts unticked.
+
 ### Apps in an archive
 
 Open the archive, or drop it on the Dropwell window; the rest is the same. In the Folio file

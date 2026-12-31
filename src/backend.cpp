@@ -31,7 +31,7 @@ void Backend::set(const QString &state, const QString &error) {
 }
 
 void Backend::read(const QUrl &file) {
-    if (m_state == "installing" || m_state == "unpacking")
+    if (isBusy())
         return;
     readFile(file.isLocalFile() ? file.toLocalFile() : file.toString());
 }
@@ -39,6 +39,177 @@ void Backend::read(const QUrl &file) {
 void Backend::choose(int choice) {
     if (m_state == "choosing" && choice >= 0 && choice < m_choices.size())
         readFile(QString(m_other), QString(m_choices.at(choice)));
+}
+
+QString Backend::textOf(AppImage::Problem problem) {
+    switch (problem) {
+    case AppImage::NotFound:
+        return tr("The file could not be opened.");
+    case AppImage::NotAnApp:
+        return tr("This is neither an AppImage nor an archive with an app in it.");
+    case AppImage::SourceCode:
+        return tr("This holds the source code of a program, not one that is ready to use.");
+    case AppImage::SystemPackage:
+        return tr("This is a package for a system's own package manager. Install it with that.");
+    case AppImage::NoProgram:
+        return tr("There is no app in this archive.");
+    case AppImage::NoUnzip:
+        return tr("Install \"unzip\" with your package manager to open .zip files.");
+    case AppImage::Unreadable:
+        return tr("This archive can't be read. It may not have been downloaded completely.");
+    case AppImage::OtherProcessor:
+        return tr("This app was made for another kind of processor.");
+    case AppImage::Unclear:
+        return tr("It holds several programs. Open it on its own to choose the right one.");
+    case AppImage::None:
+        break;
+    }
+    return {};
+}
+
+QString Backend::iconOf(const AppImage &app, const QString &name) const {
+    QFile out(m_folder.filePath(name + '.' + app.iconSuffix));
+    return !app.icon.isEmpty() && out.open(QIODevice::WriteOnly) && out.write(app.icon) == app.icon.size()
+        ? QUrl::fromLocalFile(out.fileName()).toString() : QString();
+}
+
+bool Backend::isLeftover(const AppImage &app) const {
+    const QFileInfo download(app.path);
+    return download.exists() && download.canonicalPath() != QFileInfo(m_library.folder()).canonicalFilePath();
+}
+
+void Backend::readAll(const QList<QUrl> &files) {
+    if (isBusy())
+        return;
+    QStringList paths;
+    for (const QUrl &file : files)
+        if (file.isLocalFile() && !paths.contains(file.toLocalFile()))
+            paths << file.toLocalFile();
+    if (paths.size() < 2) {
+        if (!files.isEmpty())
+            read(paths.isEmpty() ? files.first() : QUrl::fromLocalFile(paths.first()));
+        return;
+    }
+    const int turn = ++m_turn;
+    m_shown.clear();
+    m_other.clear();
+    m_choices.clear();
+    m_files.clear();
+    m_several.clear();
+    m_downloads.clear();
+    set("looking");
+    // One after the other, since each can take a lot of memory.
+    QThreadPool::globalInstance()->start([self = QPointer(this), paths, turn, tool = m_unsquashfs] {
+        for (qsizetype i = 0; i < paths.size(); ++i) {
+            const AppImage app = AppImage::read(paths.at(i), tool);
+            QMetaObject::invokeMethod(qApp, [self, app, turn, path = paths.at(i), last = i == paths.size() - 1] {
+                if (!self || self->m_turn != turn)
+                    return;
+                AppImage one = app;
+                one.path = path;
+                self->addToSeveral(one);
+                self->set(last ? "several" : "looking");
+            });
+        }
+    });
+}
+
+void Backend::addToSeveral(const AppImage &app) {
+    const bool fine = app.problem == AppImage::None;
+    bool twice = false;
+    for (qsizetype i = 0; fine && i < m_files.size(); ++i)
+        twice = twice || (m_several.at(i).toMap().value("ok").toBool() && Library::idFor(m_files.at(i).name) == Library::idFor(app.name));
+    const QString other = fine ? m_library.otherOrigin(app) : QString();
+    QString note;
+    if (!fine)
+        note = textOf(app.problem);
+    else if (twice)
+        note = tr("This app is in the list already.");
+    else if (!other.isEmpty())
+        note = app.origin.isEmpty() ? tr("Careful: it is not known where this is from. The one you have came from %1.").arg(other)
+                                    : tr("Careful: this is from %1, but the one you have came from %2. Replace it only if you know why.").arg(app.origin, other);
+    else if (m_library.has(app))
+        note = app.origin.isEmpty() ? tr("Replaces the one you have. It is not known where this came from.")
+                                    : tr("Replaces the one you have. Downloaded from %1.").arg(app.origin);
+    else
+        note = app.origin.isEmpty() ? tr("It is not known where this came from.") : tr("Downloaded from %1.").arg(app.origin);
+    const bool ok = fine && !twice;
+    m_several << QVariantMap{{"name", fine ? app.name : QFileInfo(app.path).fileName()}, {"note", note}, {"ok", ok},
+                             // From somewhere else, it takes a yes of its own.
+                             {"chosen", ok && other.isEmpty()}, {"careful", !other.isEmpty() && ok}, {"done", false},
+                             {"size", fine ? QLocale().formattedDataSize(app.size, 0, QLocale::DataSizeSIFormat) : QString()},
+                             {"icon", fine ? iconOf(app, QString("%1-%2").arg(m_turn).arg(m_files.size())) : QString()}};
+    m_files << app;
+}
+
+void Backend::toggle(int index) {
+    if (m_state != "several" || index < 0 || index >= m_several.size())
+        return;
+    QVariantMap app = m_several.at(index).toMap();
+    if (!app.value("ok").toBool())
+        return;
+    app["chosen"] = !app.value("chosen").toBool();
+    m_several[index] = app;
+    emit changed();
+}
+
+void Backend::installSeveral() {
+    if (m_state != "several")
+        return;
+    QList<int> chosen;
+    for (int i = 0; i < m_several.size(); ++i)
+        if (m_several.at(i).toMap().value("chosen").toBool())
+            chosen << i;
+    if (chosen.isEmpty())
+        return;
+    set("putting");
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QThreadPool::globalInstance()->start([self = QPointer(this), files = m_files, chosen, library = m_library, locker] {
+        QLibrary fuse("fuse", 2);
+        const bool hasFuse = fuse.load();
+        for (const int index : chosen) {
+            const AppImage &app = files.at(index);
+            const QString error = library.install(app, hasFuse);
+            QStringList missing;
+            if (error.isEmpty() && app.folder)
+                for (const Library::Entry &entry : library.entries())
+                    if (entry.id == Library::idFor(app.name))
+                        missing = needs::missing(entry.file, entry.folder);
+            QMetaObject::invokeMethod(qApp, [self, index, error, missing, locker] {
+                if (!self)
+                    return;
+                QVariantMap app = self->m_several.at(index).toMap();
+                app["done"] = error.isEmpty();
+                app["careful"] = !error.isEmpty() || !missing.isEmpty();
+                app["note"] = !error.isEmpty() ? error : missing.isEmpty() ? QString()
+                    : tr("It may not start, because this system doesn't have %1.").arg(missing.mid(0, 3).join(", "));
+                self->m_several[index] = app;
+                emit self->changed();
+            });
+        }
+        QMetaObject::invokeMethod(qApp, [self, locker] {
+            if (!self)
+                return;
+            qint64 size = 0;
+            for (qsizetype i = 0; i < self->m_files.size(); ++i)
+                if (self->m_several.at(i).toMap().value("done").toBool() && self->isLeftover(self->m_files.at(i)))
+                    size += QFileInfo(self->m_files.at(i).path).size();
+            self->m_downloads = size > 0 ? QLocale().formattedDataSize(size, 0, QLocale::DataSizeSIFormat) : QString();
+            self->refresh();
+            self->set("finished");
+        });
+    });
+}
+
+void Backend::answerDownloads(bool trash) {
+    if (m_state != "finished" || m_downloads.isEmpty())
+        return;
+    m_downloads.clear();
+    bool moved = true;
+    for (qsizetype i = 0; trash && i < m_files.size(); ++i)
+        if (m_several.at(i).toMap().value("done").toBool() && isLeftover(m_files.at(i)))
+            moved = QFile::moveToTrash(m_files.at(i).path) && moved;
+    set("finished", moved ? QString() : tr("The download could not be moved to the trash."));
 }
 
 void Backend::readFile(const QString &path, const QString &program) {
@@ -56,37 +227,15 @@ void Backend::readFile(const QString &path, const QString &program) {
                 self->m_other = app.path;
                 self->m_program = handover::programFor(app.path);
             }
-            switch (app.problem) {
-            case AppImage::NotFound:
-                return self->set("failed", tr("The file could not be opened."));
-            case AppImage::NotAnApp:
-                return self->set("failed", tr("This is neither an AppImage nor an archive with an app in it."));
-            case AppImage::SourceCode:
-                return self->set("failed", tr("This holds the source code of a program, not one that is ready to use."));
-            case AppImage::SystemPackage:
-                return self->set("failed", tr("This is a package for a system's own package manager. Install it with that."));
-            case AppImage::NoProgram:
-                return self->set("failed", tr("There is no app in this archive."));
-            case AppImage::Unclear:
+            if (app.problem == AppImage::Unclear) {
                 self->m_choices = app.choices;
                 return self->set("choosing");
-            case AppImage::NoUnzip:
-                return self->set("failed", tr("Install \"unzip\" with your package manager to open .zip files."));
-            case AppImage::Unreadable:
-                return self->set("failed", tr("This archive can't be read. It may not have been downloaded completely."));
-            case AppImage::OtherProcessor:
-                return self->set("failed", tr("This app was made for another kind of processor."));
-            case AppImage::None:
-                break;
             }
+            if (app.problem != AppImage::None)
+                return self->set("failed", textOf(app.problem));
             self->m_app = app;
-            QString icon;
-            if (!app.icon.isEmpty()) {
-                // A new name each time, or the picture of the last app stays.
-                QFile out(self->m_folder.filePath(QString::number(turn) + '.' + app.iconSuffix));
-                if (out.open(QIODevice::WriteOnly) && out.write(app.icon) == app.icon.size())
-                    icon = QUrl::fromLocalFile(out.fileName()).toString();
-            }
+            // A new name each time, or the picture of the last app stays.
+            const QString icon = self->iconOf(app, QString::number(turn));
             self->m_shown = {{"name", app.name}, {"comment", app.comment}, {"version", app.version},
                              {"icon", icon}, {"origin", app.origin}, {"toolMissing", app.toolMissing},
                              {"size", QLocale().formattedDataSize(app.size, 0, QLocale::DataSizeSIFormat)},
@@ -114,11 +263,8 @@ void Backend::install() {
             if (!self)
                 return;
             self->refresh();
-            const QFileInfo download(self->m_app.path);
-            const QFileInfo folder(self->m_library.folder());
             self->m_shown["missing"] = missing.mid(0, 3).join(", ");
-            self->m_shown["leftover"] = error.isEmpty() && download.exists()
-                && download.canonicalPath() != folder.canonicalFilePath();
+            self->m_shown["leftover"] = error.isEmpty() && self->isLeftover(self->m_app);
             self->set(error.isEmpty() ? "done" : "failed", error);
         });
     });
@@ -161,7 +307,7 @@ void Backend::openInstalled() {
 }
 
 void Backend::showApplications() {
-    if (m_state == "installing" || m_state == "unpacking")
+    if (isBusy())
         return;
     ++m_turn;
     m_shown.clear();

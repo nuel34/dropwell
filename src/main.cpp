@@ -36,8 +36,12 @@ int main(int argc, char *argv[]) {
 
     Theme theme;
     Backend backend;
-    if (const QStringList files = app.arguments().mid(1); !files.isEmpty())
-        backend.read(QUrl::fromUserInput(files.first(), QDir::currentPath(), QUrl::AssumeLocalFile));
+    if (const QStringList files = app.arguments().mid(1); !files.isEmpty()) {
+        QList<QUrl> urls;
+        for (const QString &file : files)
+            urls << QUrl::fromUserInput(file, QDir::currentPath(), QUrl::AssumeLocalFile);
+        backend.readAll(urls);
+    }
 
     Updates updates;
     QObject::connect(&backend, &Backend::removing, &updates, &Updates::forget);
