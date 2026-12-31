@@ -1,8 +1,16 @@
 Install apps on Linux by dragging them into a folder, as on a Mac.
 
-This is the first release. Dropwell opens AppImages and apps in archives (`.tar.xz`, `.tar.gz`,
+Dropwell opens AppImages and apps in archives (`.tar.xz`, `.tar.gz`,
 `.zip` and others), puts them in your launcher, updates them, and removes them again, all without a
 password. The [manual](https://github.com/nuel34/dropwell#readme) tells how it works.
+
+## New in this version
+
+- Dropwell tells you when a newer version of itself is out, with a button to the download page.
+  Dropwell 0.1.0 can't do that yet, so this one update is still up to you.
+- **Look for updates** covers this too, and can now be switched off before you have any apps.
+
+To update, install the new file as below. Your apps stay as they are.
 
 ## Install
 
@@ -23,6 +31,7 @@ The packages are signed with the key in `dropwell-signing-key.asc`. Its fingerpr
 - **Fedora:** `sudo rpm --import dropwell-signing-key.asc`, then `rpm -K <file>`
 - **Arch:** `sudo pacman-key --add dropwell-signing-key.asc`, then
   `sudo pacman-key --lsign-key F9D319BC474CBB7149A37B08AA54E8D5AD14E2E9`. Keep the `.sig` file next to
-  the package, and check it with `pacman-key --verify <file>.sig`.
+  the package, and check it with `pacman-key --verify <file>.sig`. Without these steps,
+  download the package alone: pacman refuses it when a `.sig` file it can't check is beside it.
 - **Debian, Ubuntu:** `gpg --import dropwell-signing-key.asc`, then
   `gpg --verify SHA256SUMS.asc SHA256SUMS` and `sha256sum --ignore-missing -c SHA256SUMS`
