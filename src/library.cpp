@@ -265,6 +265,19 @@ QString Library::goBack(const QString &id) const {
     return {};
 }
 
+// The same file, byte for byte.
+static bool isSame(const QString &one, const QString &other) {
+    QFile first(one), second(other);
+    if (!first.open(QIODevice::ReadOnly) || !second.open(QIODevice::ReadOnly) || first.size() != second.size())
+        return false;
+    while (!first.atEnd()) {
+        const QByteArray part = first.read(1 << 20);
+        if (part.isEmpty() || part != second.read(1 << 20))
+            return false;
+    }
+    return true;
+}
+
 // Unpacks beside its place first, so that an old version stays whole until the
 // new one is.
 QString Library::installFolder(const AppImage &app, const QString &id, const QString &before, QString *program) const {
@@ -298,6 +311,11 @@ QString Library::installFolder(const AppImage &app, const QString &id, const QSt
         folder = QDir(m_applications).absoluteFilePath(name.isEmpty() ? id : name);
         if (QFileInfo::exists(folder))
             return fail(tr("Another file with this name is already in Applications."));
+    } else if (const auto old = readEntry(entryPath(id)); !app.version.isEmpty() && old.value("X-AppImage-Version") == app.version
+               && old.value(sizeKey).toLongLong() == app.size) {
+        // The same version again isn't one to go back to.
+        if (!QFile::moveToTrash(folder))
+            return fail(tr("The old version could not be moved out of the way."));
     } else if (!retire(id, folder)) {
         return fail(tr("The old version could not be moved out of the way."));
     }
@@ -355,7 +373,8 @@ QString Library::install(const AppImage &app, bool oldFuseHere) const {
         }
         QFile::setPermissions(part, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner | QFile::ReadGroup
                                         | QFile::ExeGroup | QFile::ReadOther | QFile::ExeOther);
-        if (before == file && QFileInfo::exists(file) && !retire(id, file)) {
+        // The same version again isn't one to go back to.
+        if (before == file && QFileInfo::exists(file) && !isSame(part, file) && !retire(id, file)) {
             QFile::remove(part);
             return tr("The old version could not be moved out of the way.");
         }
