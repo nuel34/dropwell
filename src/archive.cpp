@@ -126,6 +126,15 @@ void workOut(AppImage &app, QList<File> files, const QString &folder, const QStr
             app.version = values.value("Version").left(40);
             app.windowClass = values.value("RemotingName");
             app.arguments = QStringList{"%u"};
+            // Neither says in the archive what it opens.
+            if (QFileInfo(folder + "/browser").isDir() || std::any_of(files.cbegin(), files.cend(), [](const File &one) {
+                    return one.path.startsWith("browser/"); })) {
+                app.categories = "Network;WebBrowser;";
+                app.mimeTypes = "text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;";
+            } else if (app.windowClass.contains("thunderbird", Qt::CaseInsensitive)) {
+                app.categories = "Network;Email;";
+                app.mimeTypes = "x-scheme-handler/mailto;message/rfc822;";
+            }
         } else if (file.path == "resources/app/product.json") {
             // VS Code and its relatives.
             const QJsonObject product = QJsonDocument::fromJson(
@@ -140,6 +149,14 @@ void workOut(AppImage &app, QList<File> files, const QString &folder, const QStr
             app.version = parts::plain(product["version"].toString(), 40);
             app.windowClass = parts::plain(product["nameShort"].toString(), 80);
             app.arguments = QStringList{"%F"};
+            app.categories = "Development;IDE;TextEditor;";
+            app.mimeTypes = "text/plain;";
+            // Signing in ends with a link of its own.
+            static const QRegularExpression simple("^[a-z][a-z0-9+.-]{1,40}$");
+            if (const QString link = product["urlProtocol"].toString(); simple.match(link).hasMatch()) {
+                app.linkTypes = "x-scheme-handler/" + link + ';';
+                app.linkArguments = "--open-url %U";
+            }
         }
     }
 

@@ -20,6 +20,7 @@ public:
         QString file;   // the program
         QString folder; // where it lives, for apps that are more than one file
         qint64 size = 0;
+        QString windowClass;
         QString comment;
         QString origin;
         QDateTime installed;
@@ -36,6 +37,9 @@ public:
     QString folder() const { return m_applications; }
     QList<Entry> entries() const;
     bool has(const AppImage &app) const;
+    // The site that the app already here came from, when this one is from elsewhere.
+    QString otherOrigin(const AppImage &app) const;
+    static bool sameSite(const QString &one, const QString &other);
     // These return what went wrong, or an empty text.
     QString install(const AppImage &app, bool oldFuseHere) const;
     // Reads an app again that has changed. False when that isn't possible (yet).
@@ -53,6 +57,10 @@ private:
     bool isOurFolder(const QString &folder) const;
     // The entry an app has made for itself, if any.
     QString twinOf(const QString &name, const QString &file) const;
+    // What the launcher starts: the program, or a script that does.
+    QString starterFor(const QString &id, const QString &file) const;
+    QString starterPath(const QString &id) const { return m_data + "/dropwell/bin/" + id; }
+    QString linksPath(const QString &id) const;
     QString entryPath(const QString &id) const;
     void refresh() const;
 

@@ -25,6 +25,8 @@ class Backend : public QObject {
     // An archive without an app in it, which another program can still open.
     Q_PROPERTY(bool otherArchive READ otherArchive NOTIFY changed)
     Q_PROPERTY(QString otherProgram READ otherProgram NOTIFY changed)
+    // What an app that may be removed has kept: its id, how much and where.
+    Q_PROPERTY(QVariantMap leftovers READ leftovers NOTIFY leftoversChanged)
     Q_PROPERTY(QVariantList apps READ apps NOTIFY appsChanged)
 
 public:
@@ -37,6 +39,7 @@ public:
     bool otherArchive() const { return (m_state == "failed" || m_state == "choosing") && !m_other.isEmpty(); }
     QStringList choices() const { return m_choices; }
     QString otherProgram() const { return m_program.name; }
+    QVariantMap leftovers() const { return m_leftovers; }
     QVariantList apps() const { return m_apps; }
 
     Q_INVOKABLE void read(const QUrl &file);
@@ -49,13 +52,16 @@ public:
     Q_INVOKABLE void openInstalled();
     Q_INVOKABLE void showApplications();
     Q_INVOKABLE void open(const QString &id);
-    Q_INVOKABLE void remove(const QString &id);
+    Q_INVOKABLE void findLeftovers(const QString &id);
+    // `leftovers` also removes those that were found.
+    Q_INVOKABLE void remove(const QString &id, bool leftovers = false);
     Q_INVOKABLE void refresh();
 
 signals:
     void passedOn();
     void changed();
     void appsChanged();
+    void leftoversChanged();
     void removing(const QString &id);
 
 private:
@@ -68,6 +74,7 @@ private:
     QString m_unsquashfs;
     QTemporaryDir m_folder; // for the icon of an app that isn't installed yet
     AppImage m_app;
+    QVariantMap m_leftovers;
     QString m_other;
     QStringList m_choices;
     handover::Program m_program;

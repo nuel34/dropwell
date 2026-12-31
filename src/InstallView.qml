@@ -12,6 +12,8 @@ Item {
     readonly property bool done: backend.state === "done"
 
     readonly property bool choosing: backend.state === "choosing"
+    // The app that is here came from another place.
+    readonly property bool warned: root.ready && !!backend.app.otherOrigin
     readonly property bool busy: ["installing", "reading", "unpacking"].includes(backend.state)
 
     readonly property string otherText: backend.otherProgram ? qsTr("Open with %1").arg(backend.otherProgram) : qsTr("Unpack it here")
@@ -175,14 +177,17 @@ Item {
             horizontalAlignment: Text.AlignHCenter
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
-            opacity: backend.error ? 1 : 0.65
-            color: backend.error && theme.colors.red ? theme.colors.red : theme.foreground
+            opacity: backend.error || root.warned ? 1 : 0.65
+            color: (backend.error || root.warned) && theme.colors.red ? theme.colors.red : theme.foreground
             text: backend.error ? backend.error
                 : root.choosing ? qsTr("The archive doesn't say. It is often the one named like the app.")
                 : root.done && backend.app.missing ? qsTr("It may not start, because this system doesn't have %1.").arg(backend.app.missing)
                 : root.done ? qsTr("You can find it in your launcher.")
                 : !root.hasApp ? ""
                 : backend.app.toolMissing ? qsTr("Its real name and picture can't be shown until squashfs-tools is installed.")
+                : root.warned ? (backend.app.origin
+                    ? qsTr("Careful: this is from %1, but the one you have came from %2. Replace it only if you know why.").arg(backend.app.origin).arg(backend.app.otherOrigin)
+                    : qsTr("Careful: it is not known where this is from. The one you have came from %1.").arg(backend.app.otherOrigin))
                 : (backend.app.origin ? qsTr("Downloaded from %1, %2.").arg(backend.app.origin).arg(backend.app.size)
                                       : qsTr("%1. It is not known where this came from.").arg(backend.app.size))
                   + " " + qsTr("Nobody has checked this app, so install it only if you trust its maker.")

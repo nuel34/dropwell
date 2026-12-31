@@ -23,6 +23,7 @@
 #include <QtEndian>
 #include <QtTest>
 
+#include "leftovers.h"
 #include "needs.h"
 #include "archive.h"
 #include "backend.h"
@@ -1107,6 +1108,131 @@ private slots:
         QCOMPARE(needs::missing(app + "/app", app, "/bin/false"), QStringList());
         // This test itself runs, so nothing it needs is missing.
         QCOMPARE(needs::missing(QCoreApplication::applicationFilePath(), app), QStringList());
+    }
+
+    void findsOnlyWhatBelongsToAnApp() {
+        QTemporaryDir dir;
+        const QString home = dir.path();
+        leftovers::Places places;
+        places.home = home;
+        places.folders = QStringList{home + "/.config", home + "/.local/share", home + "/.cache"};
+        places.programs = QStringList{home + "/usr/bin"};
+        places.entries = QStringList{home + "/usr/share/applications"};
+        for (const char *folder : {".config/Chatter", ".config/chatter-beta", ".config/Chat", ".config/applications", ".config/data", ".config/fonts",
+                                   ".local/share/ChatterDesktop", ".local/share/org.chatter.chatter_app", ".local/share/org.other.thing",
+                                   ".local/share/applications", ".cache/chatter", ".cache/fontconfig", ".chatter-files", ".ssh", "Documents/Chatter",
+                                   "usr/bin", "usr/share/applications", "elsewhere"})
+            QVERIFY(QDir().mkpath(home + '/' + folder));
+        QVERIFY(QFile::link(home + "/elsewhere", home + "/.local/share/chatter"));
+        const QStringList own{home + "/.config/Chatter", home + "/.local/share/ChatterDesktop", home + "/.local/share/org.chatter.chatter_app",
+                              home + "/.cache/chatter"};
+        const leftovers::App chatter{"Chatter", "/x/Chatter.AppImage", "", ""};
+        QCOMPARE(leftovers::of(chatter, places).size(), own.size());
+        for (const QString &folder : own)
+            QVERIFY2(leftovers::of(chatter, places).contains(folder), qPrintable(folder));
+        // Names that many share, or that say nothing.
+        for (const char *name : {"Applications", "Data", "Fonts", "fontconfig", "App", "a", "", "..", ".", "/", "ssh", "Desktop"})
+            QCOMPARE(leftovers::of({name, QString("/x/") + name, "", name}, places), QStringList());
+
+        // The folder in the home folder that VS Code names.
+        const QString app = home + "/Applications/Chatter", product = app + "/resources/app/product.json";
+        QVERIFY(QDir().mkpath(app + "/resources/app"));
+        const auto naming = [](const QByteArray &name) { return "{\"dataFolderName\":\"" + name + "\"}"; };
+        QVERIFY(write(product, naming(".chatter-files")));
+        QCOMPARE(leftovers::of({"Chatter", app + "/x", app, ""}, places).size(), own.size() + 1);
+        for (const char *name : {".ssh", "Documents", "../..", ".config", ".local/share", ".", ""}) {
+            QVERIFY(write(product, naming(name)));
+            QCOMPARE(leftovers::of({"Chatter", app + "/x", app, ""}, places).size(), own.size());
+        }
+
+        // The system's own copy uses the same folders.
+        QVERIFY(write(home + "/usr/share/applications/chat.desktop", "[Desktop Entry]\nName=chatter\nExec=c\n"));
+        QCOMPARE(leftovers::of(chatter, places), QStringList());
+        QVERIFY(QFile::remove(home + "/usr/share/applications/chat.desktop"));
+        QVERIFY(write(home + "/usr/bin/Chatter.AppImage", "x"));
+        QCOMPARE(leftovers::of(chatter, places), QStringList());
+    }
+
+    void removesLeftoversOnlyWhenAsked() {
+        QTemporaryDir dir;
+        const OwnData own(dir.filePath("data"));
+        const QByteArray config = qgetenv("XDG_CONFIG_HOME");
+        const auto putBack = qScopeGuard([&] {
+            config.isNull() ? qunsetenv("XDG_CONFIG_HOME") : qputenv("XDG_CONFIG_HOME", config);
+        });
+        qputenv("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        const QString file = pack(dir, "Dwtestling.tar.gz", {{"Dwtestling/dwtestling", program()}});
+        const QString kept = dir.filePath("config/dwtestling");
+        QVERIFY(QDir().mkpath(kept) && write(kept + "/settings", QByteArray(5000, 'x')));
+        Backend backend(library);
+        for (const bool also : {false, true}) {
+            QCOMPARE(library.install(AppImage::read(file), true), QString());
+            backend.findLeftovers("dwtestling");
+            QTRY_COMPARE(backend.leftovers().value("folders").toStringList(), QStringList{kept});
+            // An answer about one app is not one about another.
+            QCOMPARE(library.install(AppImage::read(pack(dir, "Second.tar.gz", {{"Second/second", program()}})), true), QString());
+            backend.remove("second", false);
+            QVERIFY(QFileInfo::exists(kept));
+            backend.findLeftovers("dwtestling");
+            QTRY_VERIFY(!backend.leftovers().isEmpty());
+            backend.remove("dwtestling", also);
+            QCOMPARE(QFileInfo::exists(kept), !also);
+            QVERIFY(backend.leftovers().isEmpty());
+        }
+    }
+
+    void warnsWhenItComesFromElsewhere() {
+        QVERIFY(Library::sameSite("dl.example.com", "www.example.com"));
+        QVERIFY(Library::sameSite("github.com", "release-assets.githubusercontent.com"));
+        QVERIFY(!Library::sameSite("example.com", "example.com.evil.net"));
+        QVERIFY(!Library::sameSite("one.co.uk", "two.co.uk"));
+        QTemporaryDir dir;
+        const OwnData own(dir.filePath("data"));
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        AppImage app = AppImage::read(pack(dir, "Fox.tar.gz", {{"Fox/fox", program()}}));
+        app.origin = "dl.fox.example";
+        QCOMPARE(library.otherOrigin(app), QString());
+        QCOMPARE(library.install(app, true), QString());
+        app.origin = "www.fox.example";
+        QCOMPARE(library.otherOrigin(app), QString());
+        for (const char *origin : {"fox-download.test", ""}) {
+            app.origin = origin;
+            QCOMPARE(library.otherOrigin(app), QString("dl.fox.example"));
+        }
+    }
+
+    void opensLinksAndFiles() {
+        QTemporaryDir dir;
+        const OwnData own(dir.filePath("data"));
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        const QByteArray note = "#!/bin/sh\nprintf '%s|' \"$@\" > '" + dir.filePath("opened").toUtf8() + "'\n";
+        const QByteArray product = "{\"nameLong\":\"Coder's Studio\",\"applicationName\":\"coder\",\"urlProtocol\":\"coder\"}";
+        const QString coder = pack(dir, "coder.tar.gz", {{"Coder/coder", note}, {"Coder/resources/app/product.json", product}});
+        QCOMPARE(library.install(AppImage::read(coder), true), QString());
+        const Library::Entry entry = library.entries().first();
+        QCOMPARE(library.entries().size(), 1); // the one for links isn't another app
+        const QString starter = dir.filePath("data/dropwell/bin/") + entry.id;
+        const QByteArray links = bytes(dir.filePath("data/applications/dropwell-" + entry.id + ".links.desktop"));
+        QVERIFY(links.contains("\nExec=" + starter.toUtf8() + " --open-url %U\n"));
+        QVERIFY(links.contains("\nMimeType=x-scheme-handler/coder;\n") && links.contains("\nNoDisplay=true\n"));
+        QVERIFY(bytes(dir.filePath("data/applications/dropwell-" + entry.id + ".desktop")).contains("\nExec=" + starter.toUtf8() + " %F\n"));
+        // The path has a space and a quote in it.
+        QCOMPARE(QProcess::execute(starter, {"--open-url", "coder://a b"}), 0);
+        QCOMPARE(bytes(dir.filePath("opened")), QByteArray("--open-url|coder://a b|"));
+        QVERIFY(QFile::remove(dir.filePath("opened")));
+        QVERIFY(library.open(entry.id));
+        QTRY_COMPARE(bytes(dir.filePath("opened")), QByteArray("|"));
+        QCOMPARE(library.remove(entry.id), QString());
+        QVERIFY(!QFileInfo::exists(starter));
+        QCOMPARE(QDir(dir.filePath("data/applications")).entryList({"dropwell-*"}), QStringList());
+
+        // Without anything to quote, the program itself is named.
+        QCOMPARE(library.install(AppImage::read(pack(dir, "fox.tar.gz", {{"fox/fox", program()}, {"fox/browser/x", "x"},
+            {"fox/application.ini", "[App]\nName=Fox\nRemotingName=fox\nVersion=1\n"}})), true), QString());
+        const QByteArray fox = bytes(dir.filePath("data/applications/dropwell-fox.desktop"));
+        QVERIFY(fox.contains("\nExec=" + dir.filePath("Applications/Fox/fox").toUtf8() + " %u\n"));
+        QVERIFY(fox.contains("x-scheme-handler/https;") && fox.contains("WebBrowser;"));
     }
 
     void showsAnAppOnlyOnce() {

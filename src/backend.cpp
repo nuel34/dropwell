@@ -1,5 +1,6 @@
 #include "backend.h"
 
+#include "leftovers.h"
 #include "needs.h"
 
 #include <QCoreApplication>
@@ -89,7 +90,7 @@ void Backend::readFile(const QString &path, const QString &program) {
             self->m_shown = {{"name", app.name}, {"comment", app.comment}, {"version", app.version},
                              {"icon", icon}, {"origin", app.origin}, {"toolMissing", app.toolMissing},
                              {"size", QLocale().formattedDataSize(app.size, 0, QLocale::DataSizeSIFormat)},
-                             {"installed", self->m_library.has(app)}};
+                             {"otherOrigin", self->m_library.otherOrigin(app)}, {"installed", self->m_library.has(app)}};
             self->set("ready");
         });
     });
@@ -173,9 +174,39 @@ void Backend::open(const QString &id) {
         set(m_state, tr("The app did not start."));
 }
 
-void Backend::remove(const QString &id) {
+void Backend::findLeftovers(const QString &id) {
+    m_leftovers.clear();
+    emit leftoversChanged();
+    for (const Library::Entry &entry : m_library.entries()) {
+        if (entry.id != id)
+            continue;
+        QThreadPool::globalInstance()->start([self = QPointer(this), entry] {
+            const QStringList folders = leftovers::of({entry.name, entry.file, entry.folder, entry.windowClass});
+            const qint64 size = leftovers::sizeOf(folders);
+            if (folders.isEmpty())
+                return;
+            QMetaObject::invokeMethod(qApp, [self, id = entry.id, folders, size] {
+                if (!self)
+                    return;
+                self->m_leftovers = {{"id", id}, {"folders", folders},
+                                     {"size", QLocale().formattedDataSize(size, 0, QLocale::DataSizeSIFormat)}};
+                emit self->leftoversChanged();
+            });
+        });
+    }
+}
+
+void Backend::remove(const QString &id, bool leftovers) {
     emit removing(id);
-    const QString error = m_library.remove(id);
+    QString error = m_library.remove(id);
+    if (error.isEmpty() && leftovers && m_leftovers.value("id") == id) {
+        const QStringList folders = m_leftovers.value("folders").toStringList();
+        for (const QString &folder : folders)
+            if (!QFile::moveToTrash(folder))
+                error = tr("Some of the app's settings and data could not be moved to the trash.");
+    }
+    m_leftovers.clear();
+    emit leftoversChanged();
     refresh();
     set(m_state, error);
 }
