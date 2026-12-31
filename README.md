@@ -24,28 +24,29 @@ Apps that come as a folder in an archive, such as `.tar.xz`, `.tar.gz` or `.zip`
 Packages such as `.deb` and `.rpm` belong to your
 distribution's own software manager.
 
-## 1. Install the requirements
+## 1. Install Dropwell
 
-| Distribution | Command |
-|---|---|
-| Arch | `sudo pacman -S --needed base-devel cmake qt6-base qt6-declarative qt6-svg squashfs-tools tar xz unzip` |
-| Fedora | `sudo dnf install gcc-c++ cmake qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg squashfs-tools tar xz unzip` |
-| Debian | `sudo apt install g++ cmake qt6-base-dev qt6-declarative-dev qt6-svg-plugins qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-shapes qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtqml-workerscript squashfs-tools tar xz-utils unzip` |
+Download the file for your system from the
+[latest release](https://github.com/nuel34/dropwell/releases/latest), and run the command in
+the folder it is in:
 
-## 2. Install Dropwell
+| System | File | Command |
+|---|---|---|
+| Debian 13 | `dropwell_…debian13_amd64.deb` | `sudo apt install ./dropwell_*.deb` |
+| Ubuntu 26.04 | `dropwell_…ubuntu26.04_amd64.deb` | `sudo apt install ./dropwell_*.deb` |
+| Fedora 44 | `dropwell-….fc44.x86_64.rpm` | `sudo dnf install ./dropwell-*.rpm` |
+| Arch | `dropwell-…x86_64.pkg.tar.zst` | `sudo pacman -U dropwell-*.pkg.tar.zst` |
 
-In the folder you downloaded Dropwell to, run:
+These are for 64-bit Intel and AMD processors. The release tells how to check that a file is
+genuine. For another system or processor, [build it yourself](#build-it-yourself).
 
-    ./install.sh
+To update, download the new file and run the same command again.
 
-It is installed for your user only. AppImages now open with Dropwell, and so do `.tar.gz`,
-`.tar.xz` and `.tar.bz2` archives, since many apps come in one. If you'd rather keep your
-own archive program for those, choose it again as the default in your desktop's settings;
-updating Dropwell won't change it back. `.zip` files keep opening as they did, since few of them hold an app for Linux; drop one on
-the window, or choose **Open With** and then Dropwell. Only if no other program on your
-system opens them does Dropwell do so, and it can unpack them for you.
+## 2. Open files with Dropwell
 
-To update, download the new version and run the same command again.
+Right-click an AppImage or an archive such as `.tar.xz`, choose **Open With** and then
+**Dropwell**. To always use it for that kind of file, make it the default there or in your
+desktop's settings. You can also open Dropwell and drop files on its window.
 
 ## 3. Install an app
 
@@ -172,9 +173,41 @@ same app, since both would use them.
 
 ## Remove Dropwell
 
+| System | Command |
+|---|---|
+| Debian, Ubuntu | `sudo apt remove dropwell` |
+| Fedora | `sudo dnf remove dropwell` |
+| Arch | `sudo pacman -R dropwell` |
+
+The apps you installed with it stay in `~/Applications` and keep working.
+
+## Build it yourself
+
+This installs Dropwell for your user only, without a password. First install what it needs:
+
+| Distribution | Command |
+|---|---|
+| Arch | `sudo pacman -S --needed base-devel cmake qt6-base qt6-declarative qt6-svg squashfs-tools tar xz unzip` |
+| Fedora | `sudo dnf install gcc-c++ cmake qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg squashfs-tools tar xz unzip` |
+| Debian | `sudo apt install g++ cmake qt6-base-dev qt6-declarative-dev qt6-svg-plugins qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-shapes qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtqml-workerscript squashfs-tools tar xz-utils unzip` |
+
+In the folder you downloaded Dropwell to, run:
+
+    ./install.sh
+
+It is installed for your user only. AppImages now open with Dropwell, and so do `.tar.gz`,
+`.tar.xz` and `.tar.bz2` archives, since many apps come in one. If you'd rather keep your
+own archive program for those, choose it again as the default in your desktop's settings;
+updating Dropwell won't change it back. `.zip` files keep opening as they did, since few of them hold an app for Linux; drop one on
+the window, or choose **Open With** and then Dropwell. Only if no other program on your
+system opens them does Dropwell do so, and it can unpack them for you.
+
+To update, download the new code and run the same command again. To remove it:
+
     ./install.sh --remove
 
-Archives open again with the program you used before. The apps you installed with it stay in `~/Applications` and keep working.
+Archives open again with the program you used before. If you change from this to a package,
+remove this one first, or your desktop may keep starting the old one.
 
 ## License
 

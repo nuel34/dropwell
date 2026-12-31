@@ -1,0 +1,16 @@
+# Packs what packaging/build.sh has already built and tested.
+pkgname=dropwell
+pkgver=${DROPWELL_VERSION:?run packaging/build.sh}
+pkgrel=1
+pkgdesc='Install apps on Linux by dragging them into a folder'
+arch=(x86_64)
+url='https://github.com/nuel34/dropwell'
+license=(MIT)
+depends=(glibc hicolor-icon-theme libgcc libstdc++ qt6-base qt6-declarative qt6-svg squashfs-tools tar unzip
+    xdg-utils xz)
+optdepends=('qt6-wayland: run without Xwayland')
+options=(!debug)
+
+package() {
+    cp -r --no-preserve=ownership /build/package/usr "$pkgdir/"
+}

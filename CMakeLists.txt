@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(dropwell LANGUAGES CXX)
+project(dropwell VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -23,6 +23,7 @@ target_compile_options(dropwell_core PUBLIC -Wall -Wextra)
 
 add_executable(dropwell src/main.cpp src/resources.qrc)
 target_link_libraries(dropwell PRIVATE dropwell_core)
+target_compile_definitions(dropwell PRIVATE DROPWELL_VERSION="${PROJECT_VERSION}")
 
 # The tests load the real Main.qml, so they carry the resources too.
 option(BUILD_TESTING "Build the tests" ON)
@@ -41,4 +42,6 @@ include(GNUInstallDirs)
 install(TARGETS dropwell RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES share/dropwell.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES share/dropwell.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+# An entry in the menu of the Folio file manager.
+install(DIRECTORY share/folio/ DESTINATION ${CMAKE_INSTALL_DATADIR}/folio/plugins/dropwell)
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/dropwell)
