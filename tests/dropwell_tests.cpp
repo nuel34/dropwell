@@ -1309,6 +1309,32 @@ private slots:
         }
     }
 
+    void keepsNoSecondCopyOfTheSameVersion() {
+        QTemporaryDir dir;
+        const OwnData own(dir.filePath("data"));
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        const auto make = [&](const QByteArray &version) {
+            return pack(dir, "fox-" + version + ".tar.gz", {{"fox/fox", program()},
+                {"fox/application.ini", "[App]\nName=Fox\nRemotingName=fox\nVersion=" + version + "\n"}});
+        };
+        for (const auto &files : {QStringList{make("1.0"), make("2.0")},
+                                  QStringList{appImage(dir, "a", {}, {}, {}, {}, "1.0"), appImage(dir, "b", {}, {}, {}, {}, "2.0")}}) {
+            const AppImage one = AppImage::read(files.at(0)), two = AppImage::read(files.at(1));
+            const QString id = Library::idFor(one.name);
+            for (int i = 0; i < 2; ++i) {
+                QCOMPARE(library.install(one, true), QString());
+                QVERIFY(!library.previous(id).there);
+            }
+            // Nor does it push out the version that is kept.
+            for (int i = 0; i < 2; ++i) {
+                QCOMPARE(library.install(two, true), QString());
+                QCOMPARE(library.previous(id).version, QString("1.0"));
+            }
+            QCOMPARE(library.goBack(id), QString());
+            QCOMPARE(library.previous(id).version, QString("2.0"));
+        }
+    }
+
     void installsSeveralAtOnce() {
         QTemporaryDir dir;
         const OwnData own(dir.filePath("data"));
