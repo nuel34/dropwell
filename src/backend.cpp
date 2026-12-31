@@ -13,6 +13,10 @@
 
 Backend::Backend(const Library &library, const QString &unsquashfs, QObject *parent)
     : QObject(parent), m_library(library), m_unsquashfs(unsquashfs) {
+    m_settled.setSingleShot(true);
+    m_settled.setInterval(500);
+    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, &m_settled, qOverload<>(&QTimer::start));
+    connect(&m_settled, &QTimer::timeout, this, &Backend::refresh);
     refresh();
 }
 
@@ -37,8 +41,16 @@ void Backend::read(const QUrl &file) {
             switch (app.problem) {
             case AppImage::NotFound:
                 return self->set("failed", tr("The file could not be opened."));
-            case AppImage::NotAnAppImage:
-                return self->set("failed", tr("This is not an AppImage, the kind of file that holds a whole app."));
+            case AppImage::NotAnApp:
+                return self->set("failed", tr("This is neither an AppImage nor an archive with an app in it."));
+            case AppImage::SourceCode:
+                return self->set("failed", tr("This holds the source code of a program, not one that is ready to use."));
+            case AppImage::SystemPackage:
+                return self->set("failed", tr("This is a package for a system's own package manager. Install it with that."));
+            case AppImage::Unclear:
+                return self->set("failed", tr("It isn't clear which of the files in this archive starts the app."));
+            case AppImage::Unreadable:
+                return self->set("failed", tr("This archive can't be read. It may not have been downloaded completely."));
             case AppImage::OtherProcessor:
                 return self->set("failed", tr("This app was made for another kind of processor."));
             case AppImage::None:
@@ -116,10 +128,13 @@ void Backend::remove(const QString &id) {
 }
 
 void Backend::refresh() {
+    if (m_watcher.directories().isEmpty() && QFileInfo::exists(m_library.entriesFolder()))
+        m_watcher.addPath(m_library.entriesFolder());
+    m_library.hideTwins();
     QVariantList apps;
     for (const Library::Entry &entry : m_library.entries()) {
-        apps << QVariantMap{{"comment", entry.comment}, {"origin", entry.origin}, {"file", entry.file},
-                            {"size", QLocale().formattedDataSize(QFileInfo(entry.file).size(), 0, QLocale::DataSizeSIFormat)},
+        apps << QVariantMap{{"comment", entry.comment}, {"origin", entry.origin}, {"file", entry.folder.isEmpty() ? entry.file : entry.folder},
+                            {"size", QLocale().formattedDataSize(entry.size, 0, QLocale::DataSizeSIFormat)},
                             {"installed", entry.installed.toLocalTime()}, {"updated", entry.updated.toLocalTime()}, {"id", entry.id}, {"name", entry.name}, {"version", entry.version},
                               {"icon", entry.icon.startsWith('/') ? QUrl::fromLocalFile(entry.icon).toString() : QString()}};
         if (!entry.changed.isEmpty() && m_readAgain.value(entry.id) != entry.changed) {

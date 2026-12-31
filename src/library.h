@@ -17,7 +17,9 @@ public:
         QString name;
         QString version;
         QString icon; // a file, or empty
-        QString file;
+        QString file;   // the program
+        QString folder; // where it lives, for apps that are more than one file
+        qint64 size = 0;
         QString comment;
         QString origin;
         QDateTime installed;
@@ -30,6 +32,7 @@ public:
     // Tests pass folders of their own.
     explicit Library(const QString &applications = {}, const QString &data = {});
 
+    QString entriesFolder() const { return m_data + "/applications"; }
     QString folder() const { return m_applications; }
     QList<Entry> entries() const;
     bool has(const AppImage &app) const;
@@ -37,12 +40,19 @@ public:
     QString install(const AppImage &app, bool oldFuseHere) const;
     // Reads an app again that has changed. False when that isn't possible (yet).
     bool readAgain(const QString &id, const QString &unsquashfs) const;
+    // Some apps put themselves in the launcher when they first start. Hides
+    // Dropwell's entry for those, so that they aren't there twice.
+    void hideTwins() const;
     QString remove(const QString &id) const;
     bool open(const QString &id) const;
 
     static QString idFor(const QString &name);
 
 private:
+    QString installFolder(const AppImage &app, const QString &id, const QString &before, QString *program) const;
+    bool isOurFolder(const QString &folder) const;
+    // The entry an app has made for itself, if any.
+    QString twinOf(const QString &name, const QString &file) const;
     QString entryPath(const QString &id) const;
     void refresh() const;
 

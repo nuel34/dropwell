@@ -1,0 +1,302 @@
+#include "archive.h"
+
+#include "parts.h"
+
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QSet>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QtEndian>
+
+#include <algorithm>
+
+namespace archive {
+
+namespace {
+
+constexpr int mostFiles = 500'000;
+
+struct File {
+    QString path; // inside the app's folder
+    qint64 size = 0;
+    bool program = false;
+
+    qsizetype depth() const { return path.count('/'); }
+    QString name() const { return path.section('/', -1); }
+};
+
+// The files that may say something about the app, and those that show it.
+const QStringList textPatterns{"*.desktop", "*application.ini", "*/resources/app/product.json"};
+const QStringList iconPatterns{"*/apps/*.png", "*/apps/*.svg", "*/icons/default/*.png", "*/resources/linux/*.png",
+                               "*/[Ii]con*/*/*.png"};
+// Only beside the program, since there can be thousands deeper inside.
+const QStringList topPatterns{"*.png", "*.svg", "*/*.png", "*/*.svg", "./*/*.png", "./*/*.svg"};
+
+QProcess *startTar(const QString &tar, const QStringList &arguments, QObject *parent) {
+    auto *process = new QProcess(parent);
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    environment.insert("LC_ALL", "C.UTF-8");
+    environment.remove("TAR_OPTIONS");
+    process->setProcessEnvironment(environment);
+    process->setStandardErrorFile(QProcess::nullDevice());
+    process->start(tar, arguments);
+    return process;
+}
+
+// `folder` holds at least the files the patterns name.
+void workOut(AppImage &app, QList<File> files, const QString &folder, const QString &folderName) {
+    std::stable_sort(files.begin(), files.end(), [](const File &a, const File &b) { return a.depth() < b.depth(); });
+    const auto textOf = [&](const QString &path) {
+        return QString::fromUtf8(parts::contents(folder, folder + '/' + path, parts::largestText));
+    };
+    const auto programNamed = [&](const QString &name) {
+        for (const File &file : std::as_const(files))
+            if (file.program && !name.isEmpty() && file.name().compare(name, Qt::CaseInsensitive) == 0)
+                return file.path;
+        return QString();
+    };
+    const QString fromFolder = parts::cleanName(folderName);
+    QStringList iconNames;
+    QString fullName;
+
+    for (const File &file : std::as_const(files)) {
+        if (!app.program.isEmpty())
+            break;
+        if (file.path.endsWith(".desktop")) {
+            AppImage described;
+            parts::describe(described, textOf(file.path));
+            // One without a program of its own describes something else.
+            const QString program = programNamed(described.program);
+            if (program.isEmpty() || described.name.isEmpty())
+                continue;
+            app.name = described.name;
+            app.comment = described.comment;
+            app.categories = described.categories;
+            app.mimeTypes = described.mimeTypes;
+            app.windowClass = described.windowClass;
+            app.arguments = described.arguments;
+            app.program = program;
+            iconNames << described.iconName;
+        } else if (file.name() == "application.ini" && file.depth() == 0) {
+            // Firefox, Thunderbird and their relatives.
+            QHash<QString, QString> values;
+            const QStringList lines = textOf(file.path).split('\n');
+            for (const QString &line : lines)
+                if (line.contains('=') && !values.contains(line.section('=', 0, 0)))
+                    values.insert(line.section('=', 0, 0), parts::plain(line.section('=', 1)));
+            app.program = programNamed(values.value("RemotingName"));
+            if (app.program.isEmpty() || values.value("Name").isEmpty()) {
+                app.program.clear();
+                continue;
+            }
+            app.name = values.value("Name").left(80);
+            app.version = values.value("Version").left(40);
+            app.windowClass = values.value("RemotingName");
+            app.arguments = QStringList{"%u"};
+        } else if (file.path == "resources/app/product.json") {
+            // VS Code and its relatives.
+            const QJsonObject product = QJsonDocument::fromJson(
+                parts::contents(folder, folder + '/' + file.path, 4 * 1024 * 1024)).object();
+            app.program = programNamed(product["applicationName"].toString());
+            fullName = parts::plain(product["nameLong"].toString(), 80);
+            if (app.program.isEmpty() || fullName.isEmpty()) {
+                app.program.clear();
+                continue;
+            }
+            app.name = fullName;
+            app.version = parts::plain(product["version"].toString(), 40);
+            app.windowClass = parts::plain(product["nameShort"].toString(), 80);
+            app.arguments = QStringList{"%F"};
+        }
+    }
+
+    if (app.program.isEmpty()) {
+        static const QSet<QString> building{"configure", "configure.ac", "CMakeLists.txt", "Makefile", "meson.build",
+                                            "Cargo.toml", "setup.py", "pyproject.toml", "go.mod", "package.json"};
+        QStringList candidates;
+        bool source = false;
+        for (const File &file : std::as_const(files)) {
+            if (file.depth() > 0)
+                break;
+            source = source || building.contains(file.name());
+            if (file.program)
+                candidates << file.path;
+        }
+        const auto same = std::find_if(candidates.cbegin(), candidates.cend(), [&](const QString &name) {
+            return name.compare(fromFolder, Qt::CaseInsensitive) == 0;
+        });
+        if (same != candidates.cend())
+            app.program = *same;
+        else if (source)
+            app.problem = AppImage::SourceCode;
+        else if (candidates.size() == 1)
+            app.program = candidates.first();
+        else
+            app.problem = AppImage::Unclear;
+        if (app.program.isEmpty())
+            return;
+        app.name = fromFolder.isEmpty() ? app.name : fromFolder;
+    }
+    app.described = true;
+
+    // The sharpest picture with the right name, or in one of the usual places.
+    const QString program = app.program.section('/', -1);
+    iconNames << program;
+    iconNames.removeAll(QString());
+    for (const bool named : {true, false}) {
+        for (const File &file : std::as_const(files)) {
+            const QString name = file.name();
+            if (!name.endsWith(".png") && !name.endsWith(".svg"))
+                continue;
+            const bool usual = file.path.contains("icons/default/default") || file.path.contains("resources/app/resources/linux/");
+            if (named ? !iconNames.contains(name.chopped(4)) : !usual)
+                continue;
+            const QByteArray icon = parts::contents(folder, folder + '/' + file.path, parts::largestIcon);
+            if (parts::widthOf(icon) > parts::widthOf(app.icon))
+                app.icon = icon;
+        }
+        if (!app.icon.isEmpty())
+            break;
+    }
+    if (app.icon.isEmpty()) {
+        const QString id = program.toLower();
+        const QString path = systemIcon(iconNames + QStringList{id, id + "-desktop", "org." + id + ".desktop"});
+        QFile icon(path);
+        if (!path.isEmpty() && icon.size() <= parts::largestIcon && icon.open(QIODevice::ReadOnly))
+            app.icon = icon.readAll();
+    }
+    app.iconSuffix = parts::kindOf(app.icon);
+    if (app.iconSuffix.isEmpty())
+        app.icon.clear();
+}
+
+} // namespace
+
+QString systemIcon(const QStringList &names) {
+    const QStringList folders = QStandardPaths::locateAll(QStandardPaths::GenericDataLocation, "icons/hicolor",
+                                                          QStandardPaths::LocateDirectory);
+    for (const QString &name : names)
+        for (const char *size : {"scalable", "512x512", "256x256", "128x128"})
+            for (const QString &folder : folders)
+                for (const char *suffix : {".svg", ".png"})
+                    if (const QString file = folder + '/' + size + "/apps/" + name + suffix; QFileInfo(file).isFile())
+                        return file;
+    return {};
+}
+
+bool isArchive(const QByteArray &start) {
+    return start.startsWith(QByteArray("\xfd" "7zXZ\0", 6)) || start.startsWith("\x1f\x8b") || start.startsWith("BZh")
+        || start.startsWith("\x28\xb5\x2f\xfd");
+}
+
+AppImage read(const QString &path, const QString &tar) {
+    AppImage app;
+    app.folder = true;
+    app.path = QFileInfo(path).absoluteFilePath();
+    const QTemporaryDir folder;
+    // The list and the few files that matter are read at the same time, since
+    // each has to go through the whole archive.
+    QObject processes;
+    auto *list = startTar(tar, {"-tvf", app.path, "--numeric-owner", "--quoting-style=literal"}, &processes);
+    auto *some = startTar(tar, QStringList{"-xf", app.path, "-C", folder.path(), "--no-same-owner", "--no-same-permissions",
+                                           "--wildcards", "--wildcards-match-slash"} + textPatterns + iconPatterns
+                               + QStringList{"--no-wildcards-match-slash"} + topPatterns, &processes);
+    if (!list->waitForStarted(3000)) {
+        app.problem = AppImage::Unreadable;
+        return app;
+    }
+    const bool finished = list->waitForFinished(180'000);
+    some->waitForFinished(180'000); // fails when a pattern fits nothing
+    if (!finished || list->exitCode() != 0) {
+        app.problem = AppImage::Unreadable;
+        return app;
+    }
+
+    static const QRegularExpression line("^([-dlhbcps])(\\S{9})\\S*\\s+\\S+\\s+(\\d+)\\s+\\S+\\s+\\S+\\s(?:\\./)?(.*)$");
+    QList<File> files;
+    QSet<QString> tops;
+    app.size = 0;
+    while (list->canReadLine()) {
+        QString text = QString::fromUtf8(list->readLine());
+        text.chop(1);
+        const auto match = line.match(text);
+        if (!match.hasMatch() || match.captured(4).isEmpty())
+            continue;
+        if (files.size() >= mostFiles) {
+            app.problem = AppImage::Unreadable;
+            return app;
+        }
+        const QString name = match.captured(4);
+        // A system package, which is laid out for the root of the disk.
+        if (name == ".PKGINFO") {
+            app.problem = AppImage::SystemPackage;
+            return app;
+        }
+        tops << name.section('/', 0, 0) + (name.contains('/') || match.captured(1) == "d" ? "/" : "");
+        if (match.captured(1) != "-")
+            continue;
+        const qint64 size = match.captured(3).toLongLong();
+        app.size += size;
+        static const QRegularExpression library("\\.so(\\.[0-9]+)*$|\\.node$");
+        files << File{name, size, match.captured(2).contains('x') && !library.match(name).hasMatch()};
+    }
+
+    QString root;
+    if (tops.size() == 1 && tops.values().first().endsWith('/')) {
+        root = tops.values().first().chopped(1);
+        for (File &file : files)
+            file.path.remove(0, root.size() + 1);
+    }
+    const QString fileName = QFileInfo(path).fileName().remove(QRegularExpression("\\.(tar\\.\\w+|t[gxb]z|txz|tzst)$"));
+    app.name = parts::cleanName(fileName);
+    workOut(app, files, root.isEmpty() ? folder.path() : folder.filePath(root), root.isEmpty() ? fileName : root);
+    if (app.version.isEmpty()) {
+        static const QRegularExpression number("(?<![\\d.])\\d+(\\.\\d+)+");
+        app.version = number.match(fileName).captured();
+        if (app.version.isEmpty())
+            app.version = number.match(root).captured();
+    }
+    return app;
+}
+
+AppImage readFolder(const QString &folder) {
+    AppImage app;
+    app.folder = true;
+    app.path = folder;
+    QList<File> files;
+    QDirIterator it(folder, QDir::Files | QDir::Hidden | QDir::NoSymLinks, QDirIterator::Subdirectories);
+    while (it.hasNext() && files.size() < mostFiles) {
+        const QFileInfo info = it.nextFileInfo();
+        app.size += info.size();
+        files << File{info.filePath().mid(folder.size() + 1), info.size(), info.isExecutable()};
+    }
+    workOut(app, files, folder, QFileInfo(folder).fileName());
+    return app;
+}
+
+bool unpack(const QString &path, const QString &folder, const QString &tar) {
+    // tar itself keeps files from ending up outside the folder.
+    QObject parent;
+    auto *process = startTar(tar, {"-xf", path, "-C", folder, "--no-same-owner", "--no-same-permissions"}, &parent);
+    return process->waitForStarted(3000) && process->waitForFinished(-1) && process->exitStatus() == QProcess::NormalExit
+        && process->exitCode() == 0;
+}
+
+bool isProgram(const QString &path) {
+    QFile file(path);
+    if (!QFileInfo(path).isExecutable() || !file.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray head = file.read(20);
+    if (head.startsWith("#!"))
+        return true;
+    return head.size() == 20 && head.startsWith("\x7f" "ELF") && parts::runsHere(qFromLittleEndian<quint16>(head.constData() + 18));
+}
+
+} // namespace archive
