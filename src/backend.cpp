@@ -13,6 +13,10 @@
 
 Backend::Backend(const Library &library, const QString &unsquashfs, QObject *parent)
     : QObject(parent), m_library(library), m_unsquashfs(unsquashfs) {
+    m_settled.setSingleShot(true);
+    m_settled.setInterval(500);
+    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, &m_settled, qOverload<>(&QTimer::start));
+    connect(&m_settled, &QTimer::timeout, this, &Backend::refresh);
     refresh();
 }
 
@@ -124,6 +128,9 @@ void Backend::remove(const QString &id) {
 }
 
 void Backend::refresh() {
+    if (m_watcher.directories().isEmpty() && QFileInfo::exists(m_library.entriesFolder()))
+        m_watcher.addPath(m_library.entriesFolder());
+    m_library.hideTwins();
     QVariantList apps;
     for (const Library::Entry &entry : m_library.entries()) {
         apps << QVariantMap{{"comment", entry.comment}, {"origin", entry.origin}, {"file", entry.folder.isEmpty() ? entry.file : entry.folder},

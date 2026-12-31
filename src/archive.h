@@ -13,6 +13,8 @@ AppImage read(const QString &path, const QString &tar = "tar");
 AppImage readFolder(const QString &folder);
 // Unpacks into an empty folder. Returns whether that worked.
 bool unpack(const QString &path, const QString &folder, const QString &tar = "tar");
+// A picture from the icons the system has, or nothing.
+QString systemIcon(const QStringList &names);
 // Whether this can be started on this computer.
 bool isProgram(const QString &path);
 

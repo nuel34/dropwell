@@ -1,12 +1,14 @@
 #include "library.h"
 
 #include "archive.h"
+#include "parts.h"
 
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QLibrary>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QStorageInfo>
@@ -39,7 +41,11 @@ QHash<QString, QString> readEntry(const QString &path) {
     if (!file.open(QIODevice::ReadOnly))
         return values;
     const QStringList lines = QString::fromUtf8(file.readAll()).split('\n');
+    int groups = 0;
     for (const QString &line : lines) {
+        // What follows the first group are extra actions, with names of their own.
+        if (line.startsWith('[') && ++groups > 1)
+            break;
         const qsizetype at = line.indexOf('=');
         if (at > 0)
             values.insert(line.left(at), line.mid(at + 1).replace("\\\\", "\\"));
@@ -49,6 +55,7 @@ QHash<QString, QString> readEntry(const QString &path) {
 
 const QString folderKey = "X-Dropwell-Folder";
 const QString sizeKey = "X-Dropwell-Size";
+const QString noIcon = "application-x-executable";
 const QString stampKey = "X-Dropwell-Stamp";
 
 QString stampOf(const QString &file) {
@@ -221,7 +228,7 @@ QString Library::install(const AppImage &app, bool oldFuseHere) const {
             QFile::moveToTrash(before);
     }
 
-    QString icon = "application-x-executable";
+    QString icon = noIcon;
     if (!app.icon.isEmpty()) {
         const QString path = m_data + "/dropwell/icons/" + id + '.' + app.iconSuffix;
         QSaveFile out(path);
@@ -286,6 +293,62 @@ bool Library::readAgain(const QString &id, const QString &unsquashfs) const {
     return install(app, fuse.load()).isEmpty();
 }
 
+QString Library::twinOf(const QString &name, const QString &file) const {
+    static const QRegularExpression first("^\\s*(?:\"([^\"]+)\"|(\\S+))");
+    const QString program = QFileInfo(file).canonicalFilePath();
+    const QFileInfoList all = QDir(entriesFolder()).entryInfoList({"*.desktop"}, QDir::Files | QDir::NoSymLinks);
+    for (const QFileInfo &info : all) {
+        if (info.fileName().startsWith(prefix) || program.isEmpty())
+            continue;
+        const auto values = readEntry(info.filePath());
+        // One with another name is a shortcut for something else, such as a
+        // private window.
+        if (values.value("Name").compare(name, Qt::CaseInsensitive) != 0 || values.value("NoDisplay") == "true"
+            || values.value("Hidden") == "true")
+            continue;
+        const auto word = first.match(values.value("Exec"));
+        if (QFileInfo(word.captured(1) + word.captured(2)).canonicalFilePath() == program)
+            return info.filePath();
+    }
+    return {};
+}
+
+void Library::hideTwins() const {
+    bool changed = false;
+    for (const Entry &entry : entries()) {
+        const QString twin = twinOf(entry.name, entry.file);
+        QFile file(entryPath(entry.id));
+        if (!file.open(QIODevice::ReadOnly))
+            continue;
+        const QStringList before = QString::fromUtf8(file.readAll()).trimmed().split('\n');
+        QStringList lines = before;
+        lines.removeAll("NoDisplay=true");
+        if (!twin.isEmpty())
+            lines.insert(1, "NoDisplay=true");
+        // The app may have brought a picture that its archive didn't have.
+        if (const qsizetype at = lines.indexOf("Icon=" + noIcon); at >= 0 && !twin.isEmpty()) {
+            const QString name = readEntry(twin).value("Icon");
+            const QString from = name.startsWith('/') ? name : archive::systemIcon({name});
+            const QString to = m_data + "/dropwell/icons/" + entry.id + '.' + QFileInfo(from).suffix();
+            QFile picture(from);
+            if (!from.isEmpty() && picture.size() <= parts::largestIcon && picture.open(QIODevice::ReadOnly)) {
+                const QByteArray icon = picture.readAll();
+                QSaveFile out(to);
+                if (parts::kindOf(icon) == QFileInfo(to).suffix() && QDir().mkpath(QFileInfo(to).path())
+                    && out.open(QIODevice::WriteOnly) && out.write(icon) == icon.size() && out.commit())
+                    lines[at] = "Icon=" + escaped(to);
+            }
+        }
+        if (lines == before)
+            continue;
+        QSaveFile out(file.fileName());
+        if (out.open(QIODevice::WriteOnly) && out.write(lines.join('\n').toUtf8() + '\n') > 0 && out.commit())
+            changed = true;
+    }
+    if (changed)
+        refresh();
+}
+
 QString Library::remove(const QString &id) const {
     const auto values = readEntry(entryPath(id));
     const QString file = values.value(marker);
@@ -294,9 +357,13 @@ QString Library::remove(const QString &id) const {
     const QString folder = values.value(folderKey);
     if (!folder.isEmpty() && !isOurFolder(folder))
         return tr("The app could not be moved to the trash.");
+    const QString twin = twinOf(values.value("Name"), file);
     if (QFileInfo::exists(file) && !QFile::moveToTrash(folder.isEmpty() ? file : folder))
         return tr("The app could not be moved to the trash.");
     QFile::remove(entryPath(id));
+    // It starts nothing any more.
+    if (!twin.isEmpty())
+        QFile::moveToTrash(twin);
     if (values.value("Icon").startsWith(m_data + "/dropwell/icons/"))
         QFile::remove(values.value("Icon"));
     refresh();

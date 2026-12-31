@@ -1,8 +1,10 @@
 #pragma once
 
+#include <QFileSystemWatcher>
 #include <QHash>
 #include <QObject>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QUrl>
 #include <QVariant>
 
@@ -47,6 +49,8 @@ private:
     void set(const QString &state, const QString &error = {});
 
     Library m_library;
+    QFileSystemWatcher m_watcher; // sees an app put itself in the launcher
+    QTimer m_settled;
     QString m_unsquashfs;
     QTemporaryDir m_folder; // for the icon of an app that isn't installed yet
     AppImage m_app;

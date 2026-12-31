@@ -50,18 +50,6 @@ QProcess *startTar(const QString &tar, const QStringList &arguments, QObject *pa
     return process;
 }
 
-QString inSystemIcons(const QStringList &names) {
-    const QStringList folders = QStandardPaths::locateAll(QStandardPaths::GenericDataLocation, "icons/hicolor",
-                                                          QStandardPaths::LocateDirectory);
-    for (const QString &name : names)
-        for (const char *size : {"scalable", "512x512", "256x256", "128x128"})
-            for (const QString &folder : folders)
-                for (const char *suffix : {".svg", ".png"})
-                    if (const QString file = folder + '/' + size + "/apps/" + name + suffix; QFileInfo(file).isFile())
-                        return file;
-    return {};
-}
-
 // `folder` holds at least the files the patterns name.
 void workOut(AppImage &app, QList<File> files, const QString &folder, const QString &folderName) {
     std::stable_sort(files.begin(), files.end(), [](const File &a, const File &b) { return a.depth() < b.depth(); });
@@ -179,7 +167,7 @@ void workOut(AppImage &app, QList<File> files, const QString &folder, const QStr
     }
     if (app.icon.isEmpty()) {
         const QString id = program.toLower();
-        const QString path = inSystemIcons(iconNames + QStringList{id, id + "-desktop", "org." + id + ".desktop"});
+        const QString path = systemIcon(iconNames + QStringList{id, id + "-desktop", "org." + id + ".desktop"});
         QFile icon(path);
         if (!path.isEmpty() && icon.size() <= parts::largestIcon && icon.open(QIODevice::ReadOnly))
             app.icon = icon.readAll();
@@ -190,6 +178,18 @@ void workOut(AppImage &app, QList<File> files, const QString &folder, const QStr
 }
 
 } // namespace
+
+QString systemIcon(const QStringList &names) {
+    const QStringList folders = QStandardPaths::locateAll(QStandardPaths::GenericDataLocation, "icons/hicolor",
+                                                          QStandardPaths::LocateDirectory);
+    for (const QString &name : names)
+        for (const char *size : {"scalable", "512x512", "256x256", "128x128"})
+            for (const QString &folder : folders)
+                for (const char *suffix : {".svg", ".png"})
+                    if (const QString file = folder + '/' + size + "/apps/" + name + suffix; QFileInfo(file).isFile())
+                        return file;
+    return {};
+}
 
 bool isArchive(const QByteArray &start) {
     return start.startsWith(QByteArray("\xfd" "7zXZ\0", 6)) || start.startsWith("\x1f\x8b") || start.startsWith("BZh")

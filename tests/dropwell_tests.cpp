@@ -897,6 +897,46 @@ private slots:
         QVERIFY(library.entries().isEmpty());
     }
 
+    void showsAnAppOnlyOnce() {
+        QTemporaryDir dir;
+        const OwnData own(dir.filePath("data"));
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        QCOMPARE(library.install(AppImage::read(pack(dir, "chat.tar.gz", {{"Chat/Chat", program()}, {"Chat/Updater", program()}})),
+                                 true), QString());
+        const QString ours = dir.filePath("data/applications/dropwell-chat.desktop");
+        const QString theirs = dir.filePath("data/applications/org.chat._1.desktop");
+        const QString file = library.entries().first().file;
+        Backend backend(library);
+        QCOMPARE(backend.apps().first().toMap().value("icon").toString(), QString());
+
+        // A shortcut of another name isn't the same thing.
+        QVERIFY(write(theirs, "[Desktop Entry]\nName=Chat in secret\nExec=" + file.toUtf8() + " --secret\n"));
+        library.hideTwins();
+        QVERIFY(!bytes(ours).contains("NoDisplay"));
+
+        // What Telegram does when it first starts.
+        QVERIFY(QDir().mkpath(dir.filePath("data/icons/hicolor/256x256/apps")));
+        QVERIFY(write(dir.filePath("data/icons/hicolor/256x256/apps/org.chat.png"), png(256)));
+        QVERIFY(write(theirs, "[Desktop Entry]\nName=Chat\nExec=" + file.toUtf8()
+                                  + " -- %U\nIcon=org.chat\n\n[Desktop Action quit]\nName=Quit\nExec=x\n"));
+        QTRY_VERIFY(bytes(ours).contains("\nNoDisplay=true\n"));
+        QTRY_VERIFY(backend.apps().first().toMap().value("icon").toString().endsWith("chat.png"));
+        QCOMPARE(backend.apps().size(), 1);
+        const QByteArray settled = bytes(ours);
+        library.hideTwins();
+        QCOMPARE(bytes(ours), settled);
+
+        // Without the other one it is needed again.
+        QVERIFY(QFile::rename(theirs, dir.filePath("away")));
+        library.hideTwins();
+        QVERIFY(!bytes(ours).contains("NoDisplay"));
+        QVERIFY(QFile::rename(dir.filePath("away"), theirs));
+
+        QCOMPARE(library.remove("chat"), QString());
+        QVERIFY(!QFileInfo::exists(ours));
+        QVERIFY(!QFileInfo::exists(theirs));
+    }
+
     void changesFromOneKindToTheOther() {
         QTemporaryDir dir;
         const OwnData own(dir.filePath("data"));
