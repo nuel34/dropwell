@@ -23,6 +23,7 @@
 #include <QtEndian>
 #include <QtTest>
 
+#include "needs.h"
 #include "archive.h"
 #include "backend.h"
 #include "parts.h"
@@ -258,6 +259,82 @@ QString pack(const QTemporaryDir &dir, const QString &name, const QMap<QString, 
     if (QProcess::execute("tar", {"-czf", dir.filePath(name), "-C", inside, "."}) != 0)
         qFatal("tar is needed for the tests");
     return dir.filePath(name);
+}
+
+// A zip as made on Linux, without packing its files smaller.
+QString zipped(const QTemporaryDir &dir, const QString &name, const QMap<QString, QByteArray> &files) {
+    const auto two = [](quint32 value) { return QByteArray(1, char(value)) + char(value >> 8); };
+    const auto four = [&](quint32 value) { return two(value & 0xffff) + two(value >> 16); };
+    QByteArray body, list;
+    for (auto it = files.begin(); it != files.end(); ++it) {
+        quint32 sum = ~0u;
+        for (const char c : it.value()) {
+            sum ^= quint8(c);
+            for (int i = 0; i < 8; ++i)
+                sum = (sum >> 1) ^ (sum & 1 ? 0xEDB88320u : 0);
+        }
+        const bool starts = it->startsWith("\x7f" "ELF") || it->startsWith("#!");
+        const quint32 mode = it->startsWith("link:") ? 0120777 : starts ? 0100755 : 0100644;
+        const QByteArray content = it->startsWith("link:") ? it->mid(5) : it.value(), path = it.key().toUtf8();
+        if (it->startsWith("link:")) {
+            sum = ~0u;
+            for (const char c : content) {
+                sum ^= quint8(c);
+                for (int i = 0; i < 8; ++i)
+                    sum = (sum >> 1) ^ (sum & 1 ? 0xEDB88320u : 0);
+            }
+        }
+        const QByteArray common = two(0) + two(0) + two(0) + two(0x5a21) + four(~sum) + four(quint32(content.size()))
+            + four(quint32(content.size())) + two(quint32(path.size())) + two(0);
+        list += "PK\x01\x02" + two(0x031e) + two(10) + common + two(0) + two(0) + two(0) + four(mode << 16)
+            + four(quint32(body.size())) + path;
+        body += "PK\x03\x04" + two(10) + common + path + content;
+    }
+    const quint32 count = quint32(files.size());
+    write(dir.filePath(name), body + list + "PK\x05\x06" + four(0) + two(count) + two(count) + four(quint32(list.size()))
+                                  + four(quint32(body.size())) + two(0));
+    return dir.filePath(name);
+}
+
+// A program that asks for these libraries, laid out as simply as can be.
+QByteArray needing(const QStringList &libraries) {
+    QByteArray file = program(), texts(1, 0), dynamic;
+    file.resize(64);
+    const auto put = [](QByteArray &data, qsizetype at, quint64 value, int size) {
+        for (int i = 0; i < size; ++i)
+            data[at + i] = char(value >> (8 * i));
+    };
+    const auto pair = [&](quint64 tag, quint64 value) {
+        QByteArray both(16, 0);
+        put(both, 0, tag, 8);
+        put(both, 8, value, 8);
+        dynamic += both;
+    };
+    for (const QString &library : libraries) {
+        pair(1, quint64(texts.size()));
+        texts += library.toUtf8() + '\0';
+    }
+    constexpr quint64 start = 64 + 2 * 56, base = 0x400000;
+    const quint64 length = quint64(dynamic.size()) + 48;
+    pair(5, base + start + length);
+    pair(10, quint64(texts.size()));
+    pair(0, 0);
+    put(file, 4, 2, 1);
+    put(file, 5, 1, 1);
+    put(file, 32, 64, 8);
+    put(file, 54, 56, 2);
+    put(file, 56, 2, 2);
+    const auto segment = [&](quint32 kind, quint64 at, quint64 size) {
+        QByteArray header(56, 0);
+        put(header, 0, kind, 4);
+        put(header, 8, at, 8);
+        put(header, 16, base + at, 8);
+        put(header, 32, size, 8);
+        file += header;
+    };
+    segment(1, 0, start + length + quint64(texts.size()));
+    segment(2, start, length);
+    return file + dynamic + texts;
 }
 
 QByteArray png(int width) {
@@ -820,6 +897,15 @@ private slots:
             {"hello-2.12/configure", "#!/bin/sh\n"}, {"hello-2.12/hello.c", "int"}} << int(AppImage::SourceCode) << "" << "" << "" << 0;
         QTest::newRow("unclear") << "things.tar.gz" << Files{{"things/one", elf}, {"things/two", elf}} << int(AppImage::Unclear)
                                  << "" << "" << "" << 0;
+        QTest::newRow("helpers beside it") << "wave-2.0.tar.gz" << Files{
+            {"wave-linux/wavebox", elf}, {"wave-linux/chrome-sandbox", elf}, {"wave-linux/chrome_crashpad_handler", elf},
+            {"wave-linux/uninstall.sh", "#!/bin/sh\n"}, {"wave-linux/notes.txt", "#!no"}} << 0 << "wave" << "wavebox" << "2.0" << 0;
+        QTest::newRow("in bin") << "edit-3.1.tar.gz" << Files{{"edit/bin/edit", elf}, {"edit/bin/edit-tool", elf}, {"edit/README", "x"}}
+                                << 0 << "edit" << "bin/edit" << "3.1" << 0;
+        QTest::newRow("zip") << "chat-1.4.zip" << Files{{"chat/chat", elf}, {"chat/other", elf}, {"chat/chat.png", png(64)},
+            {"chat/a [1].png", png(32)}} << 0 << "chat" << "chat" << "1.4" << 64;
+        QTest::newRow("zip of documents") << "photos.zip" << Files{{"photos/a.png", png(9)}}
+                                          << int(AppImage::NoProgram) << "" << "" << "" << 0;
         QTest::newRow("documents") << "photos.tar.gz" << Files{{"photos/a.png", png(9)}} << int(AppImage::NoProgram) << "" << "" << "" << 0;
         QTest::newRow("Arch package") << "a.pkg.tar.gz" << Files{{".PKGINFO", "x"}, {"usr/bin/a", elf}}
                                       << int(AppImage::SystemPackage) << "" << "" << "" << 0;
@@ -831,7 +917,7 @@ private slots:
         using Files = QMap<QString, QByteArray>;
         QFETCH(Files, files);
         QTemporaryDir dir;
-        const AppImage app = AppImage::read(pack(dir, file, files));
+        const AppImage app = AppImage::read(file.endsWith(".zip") ? zipped(dir, file, files) : pack(dir, file, files));
         QCOMPARE(int(app.problem), problem);
         if (problem != 0)
             return;
@@ -947,6 +1033,80 @@ private slots:
         backend.read(QUrl::fromLocalFile(dir.filePath("open")));
         QTRY_COMPARE(backend.state(), QString("failed"));
         QVERIFY(!backend.otherArchive());
+    }
+
+    void letsTheProgramBeChosen() {
+        QTemporaryDir dir;
+        const OwnData own(dir.filePath("data"));
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        const QString file = zipped(dir, "things-1.2.zip", {{"things/one", program()}, {"things/two", program()},
+            {"things/two.png", png(48)}, {"things/uninstall", program()}, {"things/lib/data", "x"}});
+        Backend backend(library);
+        backend.read(QUrl::fromLocalFile(file));
+        QTRY_COMPARE(backend.state(), QString("choosing"));
+        QCOMPARE(backend.choices(), QStringList({"one", "two"}));
+        QVERIFY(backend.otherArchive()); // it can still be unpacked instead
+        backend.choose(7);
+        QCOMPARE(backend.state(), QString("choosing"));
+        backend.choose(1);
+        QTRY_COMPARE(backend.state(), QString("ready"));
+        QVERIFY(backend.choices().isEmpty());
+        QCOMPARE(backend.app().value("name").toString(), QString("things"));
+        QVERIFY(!backend.app().value("icon").toString().isEmpty());
+        backend.install();
+        QTRY_COMPARE(backend.state(), QString("done"));
+        const Library::Entry entry = library.entries().first();
+        QCOMPARE(entry.file, dir.filePath("Applications/things/two"));
+        QCOMPARE(bytes(dir.filePath("Applications/things/lib/data")), QByteArray("x"));
+
+        // The choice is remembered when the app updates itself.
+        QVERIFY(write(entry.file, program() + "newer"));
+        QVERIFY(!library.entries().first().changed.isEmpty());
+        QVERIFY(library.readAgain(entry.id, "unsquashfs"));
+        QCOMPARE(library.entries().first().file, entry.file);
+        // Only what is in the archive can be chosen.
+        QCOMPARE(AppImage::read(file, "unsquashfs", "../../sh").problem, AppImage::Unclear);
+    }
+
+    void keepsZipsInsideTheirFolder() {
+        QTemporaryDir dir;
+        const QString out = dir.filePath("a/b/out");
+        QVERIFY(QDir().mkpath(out) && QDir().mkpath(dir.filePath("goal")));
+        archive::unpack(zipped(dir, "bad.zip", {{"app/app", program()}, {"../../escaped", "x"},
+            {"app/way", "link:" + dir.filePath("goal").toUtf8()}, {"app/way/through", "x"}}), out);
+        QVERIFY(QFileInfo::exists(out + "/app/app"));
+        QVERIFY(!QFileInfo::exists(dir.filePath("a/escaped")) && !QFileInfo::exists(dir.filePath("escaped")));
+        QVERIFY(QDir(dir.filePath("goal")).isEmpty());
+        QVERIFY(write(dir.filePath("half.zip"), bytes(dir.filePath("bad.zip")).left(60)));
+        QCOMPARE(AppImage::read(dir.filePath("half.zip")).problem, AppImage::Unreadable);
+        QCOMPARE(archive::read(dir.filePath("bad.zip"), {}, "tar", "/no/unzip").problem, AppImage::NoUnzip);
+    }
+
+    void tellsWhichLibrariesAreMissing() {
+        QTemporaryDir dir;
+        const QString app = dir.filePath("app"), lists = dir.filePath("ldconfig");
+        QVERIFY(QDir().mkpath(app + "/lib"));
+        const QByteArray kind = QSysInfo::currentCpuArchitecture() == "x86_64" ? "libc6,x86-64" : "libc6,AArch64";
+        QVERIFY(write(lists, "#!/bin/sh\nprintf '1 libs\\n\\tlibc.so.6 (" + kind + ") => /lib/libc.so.6\\n"
+                                 "\\tlibold.so.1 (libc6) => /lib32/libold.so.1\\n'\n"));
+        QFile::setPermissions(lists, QFile::ReadOwner | QFile::ExeOwner);
+        QVERIFY(write(app + "/app", needing({"libc.so.6", "libown.so.2", "libgone.so.3"})));
+        QVERIFY(write(app + "/lib/libown.so.2", needing({"libc.so.6", "libdeeper.so.4", "libown.so.2"})));
+        QCOMPARE(needs::of(app + "/app"), QStringList({"libc.so.6", "libown.so.2", "libgone.so.3"}));
+        QCOMPARE(needs::missing(app + "/app", app, lists), QStringList({"libgone.so.3", "libdeeper.so.4"}));
+        if (QSysInfo::currentCpuArchitecture() == "x86_64") {
+            QVERIFY(write(app + "/app", needing({"libold.so.1"})));
+            QCOMPARE(needs::missing(app + "/app", app, lists), QStringList({"libold.so.1"}));
+        }
+        // Broken files and systems that don't say are no reason to warn.
+        const QByteArray whole = needing({"libgone.so.3"});
+        for (qsizetype size = 0; size < whole.size(); size += 7) {
+            QVERIFY(write(app + "/half", whole.left(size)));
+            needs::of(app + "/half");
+        }
+        QCOMPARE(needs::missing(app + "/app", app, "/bin/false"), QStringList());
+        // This test itself runs, so nothing it needs is missing.
+        QCOMPARE(needs::missing(QCoreApplication::applicationFilePath(), app), QStringList());
     }
 
     void showsAnAppOnlyOnce() {
@@ -1317,6 +1477,15 @@ private slots:
         QTRY_VERIFY(!QFile::exists(path));
         QTRY_VERIFY(!askDownload->property("visible").toBool());
         QCOMPARE(backend.state(), QString("done"));
+
+        // The keyboard picks the program that starts an app.
+        backend.read(QUrl::fromLocalFile(pack(dir, "pair.tar.gz", {{"pair/a", program()}, {"pair/b", program()}})));
+        QTRY_COMPARE(backend.state(), QString("choosing"));
+        QTRY_VERIFY(item(window->contentItem(), "choices")->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend.state(), QString("ready"));
+        QCOMPARE(backend.app().value("name").toString(), QString("pair"));
 
         // The details show the newer version, and put it in place.
         QTest::keyClick(window, Qt::Key_Escape);

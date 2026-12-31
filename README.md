@@ -17,17 +17,17 @@ installed.
 - Shows where the file was downloaded from, when your browser noted it, and never runs an
   app before you open it
 
-Apps that come as a folder in an archive, such as `.tar.xz` or `.tar.gz`, work too when
-Dropwell can tell which file starts the app. Packages such as `.deb` and `.rpm` belong to your
+Apps that come as a folder in an archive, such as `.tar.xz`, `.tar.gz` or `.zip`, work too.
+Packages such as `.deb` and `.rpm` belong to your
 distribution's own software manager.
 
 ## 1. Install the requirements
 
 | Distribution | Command |
 |---|---|
-| Arch | `sudo pacman -S --needed base-devel cmake qt6-base qt6-declarative qt6-svg squashfs-tools tar xz` |
-| Fedora | `sudo dnf install gcc-c++ cmake qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg squashfs-tools tar xz` |
-| Debian | `sudo apt install g++ cmake qt6-base-dev qt6-declarative-dev qt6-svg-plugins qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-shapes qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtqml-workerscript squashfs-tools tar xz-utils` |
+| Arch | `sudo pacman -S --needed base-devel cmake qt6-base qt6-declarative qt6-svg squashfs-tools tar xz unzip` |
+| Fedora | `sudo dnf install gcc-c++ cmake qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg squashfs-tools tar xz unzip` |
+| Debian | `sudo apt install g++ cmake qt6-base-dev qt6-declarative-dev qt6-svg-plugins qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-shapes qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtqml-workerscript squashfs-tools tar xz-utils unzip` |
 
 ## 2. Install Dropwell
 
@@ -38,8 +38,10 @@ In the folder you downloaded Dropwell to, run:
 It is installed for your user only. AppImages now open with Dropwell, and so do `.tar.gz`,
 `.tar.xz` and `.tar.bz2` archives, since many apps come in one. If you'd rather keep your
 own archive program for those, choose it again as the default in your desktop's settings;
-updating Dropwell won't change it back. To update, download
-the new version and run the same command again.
+updating Dropwell won't change it back. `.zip` files keep opening as they did, since few of them hold an app for Linux; drop one on
+the window, or choose **Open With** and then Dropwell.
+
+To update, download the new version and run the same command again.
 
 ## 3. Install an app
 
@@ -58,6 +60,10 @@ Open the archive, or drop it on the Dropwell window; the rest is the same. In th
 manager, right-click it and choose **Install with Dropwell**, since Folio unpacks archives
 itself when you open them. A few things differ:
 
+- If the archive holds several programs and doesn't say which one is the app, Dropwell lets
+  you choose. It is often the one named like the app.
+- After installing, Dropwell checks that your system has the libraries the app needs, and
+  names those it doesn't have. Your package manager can usually install them.
 - An archive with something else in it, such as documents, isn't installed. Dropwell offers
   to open it with your archive program, or to unpack it beside the file if you have none.
 - An archive doesn't have to say what the app is called or how it looks, so Dropwell works

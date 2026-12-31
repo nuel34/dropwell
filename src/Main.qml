@@ -58,7 +58,7 @@ ApplicationWindow {
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
 
-        InstallView { id: install; anchors.fill: parent; visible: win.installing }
+        InstallView { id: install; anchors.fill: parent; visible: win.installing; focus: visible }
         ApplicationsView {
             id: applications
             anchors.fill: parent

@@ -22,6 +22,8 @@ namespace archive {
 namespace {
 
 constexpr int mostFiles = 500'000;
+constexpr int mostChoices = 30;
+constexpr int mostPictures = 100;
 
 struct File {
     QString path; // inside the app's folder
@@ -39,6 +41,29 @@ const QStringList iconPatterns{"*/apps/*.png", "*/apps/*.svg", "*/icons/default/
 // Only beside the program, since there can be thousands deeper inside.
 const QStringList topPatterns{"*.png", "*.svg", "*/*.png", "*/*.svg", "./*/*.png", "./*/*.svg"};
 
+bool isZip(const QByteArray &start) {
+    return start.startsWith("PK\x03\x04");
+}
+
+bool isZipFile(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) && isZip(file.read(4));
+}
+
+// Files that are marked as programs, but are something else.
+bool looksLikeDocument(const QString &name) {
+    static const QRegularExpression ending("\\.(png|svg|jpe?g|gif|ico|txt|md|html?|pdf|json|xml|ya?ml|toml|ini|cfg|conf|css|js|c|h|cpp|"
+                                           "desktop|dat|pak|ttf|otf|exe|dll|bat|gz|xz|zip)$", QRegularExpression::CaseInsensitiveOption);
+    return ending.match(name).hasMatch();
+}
+
+// Programs that come with an app, but aren't it.
+bool isHelper(const QString &name) {
+    static const QRegularExpression helper("^((chrome|.*)[-_]sandbox|.*crash.*handler|.*crash.?report.*|(un)?install(er)?|updater?)(\\.sh)?$",
+                                           QRegularExpression::CaseInsensitiveOption);
+    return helper.match(name).hasMatch();
+}
+
 QProcess *startTar(const QString &tar, const QStringList &arguments, QObject *parent) {
     auto *process = new QProcess(parent);
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
@@ -46,12 +71,13 @@ QProcess *startTar(const QString &tar, const QStringList &arguments, QObject *pa
     environment.remove("TAR_OPTIONS");
     process->setProcessEnvironment(environment);
     process->setStandardErrorFile(QProcess::nullDevice());
+    process->setStandardInputFile(QProcess::nullDevice());
     process->start(tar, arguments);
     return process;
 }
 
 // `folder` holds at least the files the patterns name.
-void workOut(AppImage &app, QList<File> files, const QString &folder, const QString &folderName) {
+void workOut(AppImage &app, QList<File> files, const QString &folder, const QString &folderName, const QString &chosen) {
     std::stable_sort(files.begin(), files.end(), [](const File &a, const File &b) { return a.depth() < b.depth(); });
     const auto textOf = [&](const QString &path) {
         return QString::fromUtf8(parts::contents(folder, folder + '/' + path, parts::largestText));
@@ -120,26 +146,42 @@ void workOut(AppImage &app, QList<File> files, const QString &folder, const QStr
     if (app.program.isEmpty()) {
         static const QSet<QString> building{"configure", "configure.ac", "CMakeLists.txt", "Makefile", "meson.build",
                                             "Cargo.toml", "setup.py", "pyproject.toml", "go.mod", "package.json"};
-        QStringList candidates;
+        QStringList beside, inBin;
         bool source = false;
         for (const File &file : std::as_const(files)) {
-            if (file.depth() > 0)
+            if (file.depth() > 1)
                 break;
-            source = source || building.contains(file.name());
-            if (file.program)
-                candidates << file.path;
+            source = source || (file.depth() == 0 && building.contains(file.name()));
+            if (!file.program || looksLikeDocument(file.name()))
+                continue;
+            if (file.depth() == 0)
+                beside << file.path;
+            else if (file.path.startsWith("bin/"))
+                inBin << file.path;
         }
-        const auto same = std::find_if(candidates.cbegin(), candidates.cend(), [&](const QString &name) {
-            return name.compare(fromFolder, Qt::CaseInsensitive) == 0;
+        const QStringList all = beside.isEmpty() ? inBin : beside;
+        QStringList likely;
+        for (const QString &path : all)
+            if (!isHelper(path.section('/', -1)))
+                likely << path;
+        const auto same = std::find_if(all.cbegin(), all.cend(), [&](const QString &path) {
+            return path.section('/', -1).compare(fromFolder, Qt::CaseInsensitive) == 0;
         });
-        if (same != candidates.cend())
+        if (!chosen.isEmpty() && std::any_of(files.cbegin(), files.cend(), [&](const File &file) {
+                return file.program && file.path == chosen; }))
+            app.program = chosen;
+        else if (same != all.cend())
             app.program = *same;
         else if (source)
             app.problem = AppImage::SourceCode;
-        else if (candidates.size() == 1)
-            app.program = candidates.first();
-        else
-            app.problem = candidates.isEmpty() ? AppImage::NoProgram : AppImage::Unclear;
+        else if (likely.size() == 1)
+            app.program = likely.first();
+        else if (all.isEmpty())
+            app.problem = AppImage::NoProgram;
+        else {
+            app.problem = AppImage::Unclear;
+            app.choices = (likely.isEmpty() ? all : likely).mid(0, mostChoices);
+        }
         if (app.program.isEmpty())
             return;
         app.name = fromFolder.isEmpty() ? app.name : fromFolder;
@@ -193,10 +235,15 @@ QString systemIcon(const QStringList &names) {
 
 bool isArchive(const QByteArray &start) {
     return start.startsWith(QByteArray("\xfd" "7zXZ\0", 6)) || start.startsWith("\x1f\x8b") || start.startsWith("BZh")
-        || start.startsWith("\x28\xb5\x2f\xfd");
+        || start.startsWith("\x28\xb5\x2f\xfd") || isZip(start);
 }
 
-AppImage read(const QString &path, const QString &tar) {
+QString nameOf(const QString &path) {
+    static const QRegularExpression ending("\\.(tar\\.\\w+|t[gxb]z|txz|tzst|zip)$");
+    return QFileInfo(path).fileName().remove(ending);
+}
+
+AppImage read(const QString &path, const QString &chosen, const QString &tar, const QString &unzip) {
     AppImage app;
     app.folder = true;
     app.path = QFileInfo(path).absoluteFilePath();
@@ -204,29 +251,35 @@ AppImage read(const QString &path, const QString &tar) {
     // The list and the few files that matter are read at the same time, since
     // each has to go through the whole archive.
     QObject processes;
-    auto *list = startTar(tar, {"-tvf", app.path, "--numeric-owner", "--quoting-style=literal"}, &processes);
-    auto *some = startTar(tar, QStringList{"-xf", app.path, "-C", folder.path(), "--no-same-owner", "--no-same-permissions",
+    const bool zip = isZipFile(app.path);
+    auto *list = zip ? startTar(unzip, {"-Z", app.path}, &processes)
+                     : startTar(tar, {"-tvf", app.path, "--numeric-owner", "--quoting-style=literal"}, &processes);
+    // A zip has its list at the end, so there the files can wait for it.
+    auto *some = zip ? nullptr : startTar(tar, QStringList{"-xf", app.path, "-C", folder.path(), "--no-same-owner", "--no-same-permissions",
                                            "--wildcards", "--wildcards-match-slash"} + textPatterns + iconPatterns
                                + QStringList{"--no-wildcards-match-slash"} + topPatterns, &processes);
     if (!list->waitForStarted(3000)) {
-        app.problem = AppImage::Unreadable;
+        app.problem = zip ? AppImage::NoUnzip : AppImage::Unreadable;
         return app;
     }
     const bool finished = list->waitForFinished(180'000);
-    some->waitForFinished(180'000); // fails when a pattern fits nothing
+    if (some)
+        some->waitForFinished(180'000); // fails when a pattern fits nothing
     if (!finished || list->exitCode() != 0) {
         app.problem = AppImage::Unreadable;
         return app;
     }
 
+    static const QRegularExpression zipLine("^([-dl])(\\S+)\\s+\\S+\\s+\\S+\\s+(\\d+)\\s+\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s(.*)$");
     static const QRegularExpression line("^([-dlhbcps])(\\S{9})\\S*\\s+\\S+\\s+(\\d+)\\s+\\S+\\s+\\S+\\s(?:\\./)?(.*)$");
     QList<File> files;
     QSet<QString> tops;
+    QStringList pictures;
     app.size = 0;
     while (list->canReadLine()) {
         QString text = QString::fromUtf8(list->readLine());
         text.chop(1);
-        const auto match = line.match(text);
+        const auto match = (zip ? zipLine : line).match(text);
         if (!match.hasMatch() || match.captured(4).isEmpty())
             continue;
         if (files.size() >= mostFiles) {
@@ -244,8 +297,20 @@ AppImage read(const QString &path, const QString &tar) {
             continue;
         const qint64 size = match.captured(3).toLongLong();
         app.size += size;
+        if (zip && name.count('/') < 2 && (name.endsWith(".png") || name.endsWith(".svg")) && pictures.size() < mostPictures
+            && !name.startsWith('-')) {
+            QString exactly = name;
+            pictures << exactly.replace(QRegularExpression("([\\[\\]*?\\\\])"), "\\\\1");
+        }
         static const QRegularExpression library("\\.so(\\.[0-9]+)*$|\\.node$");
         files << File{name, size, match.captured(2).contains('x') && !library.match(name).hasMatch()};
+    }
+
+    if (zip) {
+        // The empty password keeps it from asking for one.
+        auto *files = startTar(unzip, QStringList{"-q", "-o", "-P", "", app.path} + textPatterns + iconPatterns + pictures
+                                          + QStringList{"-d", folder.path()}, &processes);
+        files->waitForFinished(180'000);
     }
 
     QString root;
@@ -254,9 +319,9 @@ AppImage read(const QString &path, const QString &tar) {
         for (File &file : files)
             file.path.remove(0, root.size() + 1);
     }
-    const QString fileName = QFileInfo(path).fileName().remove(QRegularExpression("\\.(tar\\.\\w+|t[gxb]z|txz|tzst)$"));
+    const QString fileName = nameOf(path);
     app.name = parts::cleanName(fileName);
-    workOut(app, files, root.isEmpty() ? folder.path() : folder.filePath(root), root.isEmpty() ? fileName : root);
+    workOut(app, files, root.isEmpty() ? folder.path() : folder.filePath(root), root.isEmpty() ? fileName : root, chosen);
     if (app.version.isEmpty()) {
         static const QRegularExpression number("(?<![\\d.])\\d+(\\.\\d+)+");
         app.version = number.match(fileName).captured();
@@ -266,7 +331,7 @@ AppImage read(const QString &path, const QString &tar) {
     return app;
 }
 
-AppImage readFolder(const QString &folder) {
+AppImage readFolder(const QString &folder, const QString &chosen) {
     AppImage app;
     app.folder = true;
     app.path = folder;
@@ -277,16 +342,17 @@ AppImage readFolder(const QString &folder) {
         app.size += info.size();
         files << File{info.filePath().mid(folder.size() + 1), info.size(), info.isExecutable()};
     }
-    workOut(app, files, folder, QFileInfo(folder).fileName());
+    workOut(app, files, folder, QFileInfo(folder).fileName(), chosen);
     return app;
 }
 
 bool unpack(const QString &path, const QString &folder, const QString &tar) {
-    // tar itself keeps files from ending up outside the folder.
+    // Both tools keep files from ending up outside the folder.
     QObject parent;
-    auto *process = startTar(tar, {"-xf", path, "-C", folder, "--no-same-owner", "--no-same-permissions"}, &parent);
+    const bool zip = isZipFile(path);
+    auto *process = zip ? startTar("unzip", {"-q", "-o", "-P", "", path, "-d", folder}, &parent) : startTar(tar, {"-xf", path, "-C", folder, "--no-same-owner", "--no-same-permissions"}, &parent);
     return process->waitForStarted(3000) && process->waitForFinished(-1) && process->exitStatus() == QProcess::NormalExit
-        && process->exitCode() == 0;
+        && process->exitCode() <= (zip ? 1 : 0); // 1 is a warning
 }
 
 bool isProgram(const QString &path) {
