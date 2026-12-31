@@ -9,6 +9,8 @@ Item {
     readonly property var chosen: grid.currentIndex >= 0 ? backend.apps[grid.currentIndex] : undefined
     signal removeAsked(var app)
     signal infoAsked(string id)
+    readonly property bool canGetDropwell: updates.newDropwell !== ""
+    function getDropwell() { Qt.openUrlExternally("https://github.com/nuel34/dropwell/releases/latest"); }
 
     Label {
         id: heading
@@ -143,18 +145,18 @@ Item {
         id: newDropwell
         objectName: "newDropwell"
         anchors { bottom: note.top; left: parent.left; leftMargin: 32; right: bin.left; rightMargin: 16 }
-        visible: updates.newDropwell !== ""
+        visible: root.canGetDropwell
         height: visible ? 40 : 0
         Label {
             id: newDropwellText
             anchors { left: parent.left; verticalCenter: parent.verticalCenter }
-            width: Math.min(implicitWidth, parent.width - getDropwell.width - 8)
+            width: Math.min(implicitWidth, parent.width - getButton.width - 8)
             elide: Text.ElideRight
             textFormat: Text.PlainText
             text: qsTr("Dropwell %1 is available.").arg(updates.newDropwell)
         }
         Button {
-            id: getDropwell
+            id: getButton
             objectName: "getDropwell"
             anchors { left: newDropwellText.right; leftMargin: 8; verticalCenter: parent.verticalCenter }
             flat: true
@@ -162,7 +164,7 @@ Item {
             Material.roundedScale: theme.radius
             Material.foreground: theme.accent
             text: qsTr("Download page")
-            onClicked: Qt.openUrlExternally("https://github.com/nuel34/dropwell/releases/latest")
+            onClicked: root.getDropwell()
         }
     }
 

@@ -1,5 +1,6 @@
 #include <QBuffer>
 #include <QCryptographicHash>
+#include <QDesktopServices>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -391,6 +392,16 @@ public:
     bool ranges = false;
     QString stopsHalfway; // a page of which the rest never comes
     qint64 sent = 0;
+};
+
+// Takes the web pages that would open in the browser.
+class Browser : public QObject {
+    Q_OBJECT
+public:
+    Browser() { QDesktopServices::setUrlHandler("https", this, "open"); }
+    ~Browser() override { QDesktopServices::unsetUrlHandler("https"); }
+    Q_INVOKABLE void open(const QUrl &url) { opened << url.toString(); }
+    QStringList opened;
 };
 
 QByteArray controlFile(const QByteArray &app, const QByteArray &url) {
@@ -793,13 +804,62 @@ private slots:
             QCOMPARE(updates->newDropwell(), QString());
         }
 
-        // Only a plain version is shown.
-        updates = make("0.9.0");
-        updates->check();
-        QCOMPARE(updates->newDropwell(), QString("0.10.0"));
-        server.pages[page] = R"({"tag_name":"v9.0 <b>call us</b>"})";
-        updates->check(true);
-        QTRY_COMPARE(updates->newDropwell(), QString());
+    }
+
+    void asksAgainAfterAnAnswerWithoutAVersion() {
+        QTemporaryDir dir;
+        Server server;
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        const QString page = "/repos/nuel34/dropwell/releases/latest";
+        Updates updates(library, dir.filePath("conf"), "unsquashfs", server.address(), true);
+        updates.setOwnVersion("0.9.0");
+        int count = 0;
+        for (const char *answer : {"", "<html>", "{}", R"({"tag_name":"v9.0 <b>call us</b>"})", R"({"tag_name":"v9.0\n"})"}) {
+            server.pages[page] = answer;
+            ++count;
+            updates.check();
+            QTRY_COMPARE(server.asked.size(), count);
+            QTest::qWait(100);
+            QCOMPARE(updates.newDropwell(), QString());
+        }
+        server.pages[page] = R"({"tag_name":"v0.10.0"})";
+        updates.check();
+        QTRY_COMPARE(updates.newDropwell(), QString("0.10.0"));
+        // What is known stays when a later answer is of no use.
+        server.pages[page] = "<html>";
+        updates.check(true);
+        QTRY_COMPARE(server.asked.size(), count + 2);
+        QTest::qWait(100);
+        QCOMPARE(updates.newDropwell(), QString("0.10.0"));
+    }
+
+    void asksForANewDropwellOneAtATime() {
+        QTemporaryDir dir;
+        Server server;
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        const QString page = "/repos/nuel34/dropwell/releases/latest";
+        server.pages[page] = R"({"tag_name":"v0.10.0"})";
+        Updates updates(library, dir.filePath("conf"), "unsquashfs", server.address(), true);
+        updates.setOwnVersion("0.9.0");
+        // Switched off, an answer under way is of no interest.
+        updates.check(true);
+        updates.setEnabled(false);
+        QTest::qWait(200);
+        QVERIFY(!QSettings(dir.filePath("conf"), QSettings::IniFormat).contains("dropwell/version"));
+
+        server.asked.clear();
+        server.stopsHalfway = page;
+        updates.setEnabled(true); // asks
+        QTRY_COMPARE(server.asked.size(), 1);
+        updates.check(true);
+        QTest::qWait(150);
+        QCOMPARE(server.asked.size(), 1);
+        // Off and on again doesn't wait for the one that was given up.
+        updates.setEnabled(false);
+        server.stopsHalfway.clear();
+        updates.setEnabled(true);
+        QTRY_COMPARE(updates.newDropwell(), QString("0.10.0"));
+        QCOMPARE(server.asked.size(), 2);
     }
 
     void updatesARealApp_data() {
@@ -1893,6 +1953,14 @@ private slots:
         // A newer Dropwell shows, also before there are apps.
         QTRY_VERIFY(item(window->contentItem(), "newDropwell")->isVisible());
         QVERIFY(item(window->contentItem(), "getDropwell")->isVisible());
+        {
+            Browser browser;
+            const QString releases = "https://github.com/nuel34/dropwell/releases/latest";
+            QTest::keyClick(window, Qt::Key_D);
+            QTRY_COMPARE(browser.opened, QStringList{releases});
+            QTest::mouseClick(window, Qt::LeftButton, {}, middle(item(window->contentItem(), "getDropwell")));
+            QTRY_COMPARE(browser.opened, QStringList({releases, releases}));
+        }
 
         // Dropped beside the folder, the app goes back and nothing happens.
         backend.read(QUrl::fromLocalFile(path));

@@ -79,7 +79,7 @@ private:
     struct Pieces;
 
     void checkDropwell(bool now);
-    void compareDropwell(const QString &offered);
+    void compareDropwell(const QString &tag);
     void ask(const Library::Entry &entry, const QString &address);
     void askGitHub(const Library::Entry &entry, const QStringList &parts);
     // For apps that don't hold an address themselves.
@@ -114,4 +114,5 @@ private:
     QVariantMap m_problems;
     QString m_ownVersion;
     QString m_newDropwell;
+    QPointer<QNetworkReply> m_askingDropwell; // one at a time, so that no older answer comes last
 };
