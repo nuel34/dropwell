@@ -28,12 +28,15 @@ struct AppImage {
     QString iconName;   // what the app calls its picture
     QString iconSuffix; // "png" or "svg"
     QString origin;     // the site it was downloaded from, if the browser wrote it down
+    QString source;     // the project on GitHub it is a file of: "repos/maker/app|file"
+    QByteArray sum;     // SHA-256 of the download, where that tells versions apart
     bool described = false; // false when only the file's name could be used
     bool needsOldFuse = false;
     bool toolMissing = false; // unsquashfs, which reads what is inside
 
     // Where its maker says newer versions are, or nothing.
     static QString updateAddress(const QString &path);
+    static QString sourceOf(const QString &url, const QString &fileName);
     // Any kind of file: what it is shows in the problem. `program` is the one
     // that was chosen, for an archive that left it unclear.
     static AppImage read(const QString &path, const QString &unsquashfs = "unsquashfs", const QString &program = {});

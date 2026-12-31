@@ -581,6 +581,113 @@ private slots:
         QVERIFY(!Updates::isOlderOrSame("1.9", "3f2a99c"));
     }
 
+    void knowsTheProjectOfADownload() {
+        const auto source = [](const char *url) { return AppImage::sourceOf(url, "saved.tar.gz"); };
+        QCOMPARE(source("https://github.com/maker/fox/releases/download/v1.0/fox-1.0.tar.gz"), QString("repos/maker/fox|fox-1.0.tar.gz"));
+        QCOMPARE(source("https://github.com/maker/fox/releases/latest/download/fox.tar.gz"), QString("repos/maker/fox|fox.tar.gz"));
+        QCOMPARE(source("https://release-assets.githubusercontent.com/github-production-release-asset/5788/45ac-74?sp=r&rscd=attachment%3B+filename%3Dfox-1.0.tar.gz&x=1"),
+                 QString("repositories/5788|fox-1.0.tar.gz"));
+        QCOMPARE(source("https://release-assets.githubusercontent.com/github-production-release-asset/5788/45ac-74"), QString("repositories/5788|saved.tar.gz"));
+        for (const char *url : {"", "http://github.com/maker/fox/releases/download/v1/f.tar.gz", "https://github.com/maker/fox/archive/v1.tar.gz",
+                                "https://github.com.evil.net/maker/fox/releases/download/v1/f.tar.gz", "https://github.com/../user/releases/download/v1/f",
+                                "https://evilgithubusercontent.com/github-production-release-asset/5/4"})
+            QCOMPARE(source(url), QString());
+    }
+
+    void updatesFromTheProject() {
+        QTemporaryDir dir;
+        const OwnData own(dir.filePath("data"));
+        Server server;
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        const auto make = [&](const QByteArray &version) {
+            return pack(dir, "fox-" + version + ".tar.gz", {{"fox/fox", program()}, {"fox/data", version},
+                {"fox/application.ini", "[App]\nName=Fox\nRemotingName=fox\nVersion=" + version + "\n"}});
+        };
+        AppImage app = AppImage::read(make("1.9"));
+        app.source = "repos/maker/fox|fox-1.9.tar.gz";
+        QCOMPARE(library.install(app, true), QString());
+        QCOMPARE(library.entries().first().source, app.source);
+        QCOMPARE(library.entries().first().sum.size(), 64);
+        const QByteArray newer = bytes(make("1.10"));
+        const auto announce = [&](const QByteArray &digest, const QByteArray &name = "fox-1.10.tar.gz") {
+            server.pages["/repos/maker/fox/releases/latest"] = "{\"tag_name\":\"v1.10\",\"assets\":[{\"name\":\"fox-1.10-arm64.tar.gz\"},{\"name\":\""
+                + name + "\",\"size\":" + QByteArray::number(newer.size()) + ",\"digest\":\"" + digest
+                + "\",\"browser_download_url\":\"" + server.address().toUtf8() + "/dl/fox\"}]}";
+        };
+        const QByteArray sum = "sha256:" + QCryptographicHash::hash(newer, QCryptographicHash::Sha256).toHex();
+        Updates updates(library, dir.filePath("conf"), "unsquashfs", server.address(), true);
+        // Without a checksum, or a file of the same kind, there is nothing to offer.
+        for (const auto &[digest, name] : {std::pair<QByteArray, QByteArray>{"", "fox-1.10.tar.gz"}, {sum, "fox-1.10-musl.tar.gz"}}) {
+            announce(digest, name);
+            const auto count = server.asked.size();
+            updates.check(true);
+            QTRY_COMPARE(server.asked.size(), count + 1);
+            QTest::qWait(150);
+            QVERIFY(updates.found().isEmpty());
+        }
+        announce(sum);
+        updates.check(true);
+        QTRY_COMPARE(updates.found().size(), 1);
+
+        // A damaged download changes nothing.
+        QByteArray damaged = newer;
+        damaged[newer.size() / 2] = char(damaged[newer.size() / 2] ^ 1);
+        server.pages["/dl/fox"] = damaged;
+        updates.update("fox");
+        QTRY_COMPARE(updates.problems().size(), 1);
+        QCOMPARE(library.entries().first().version, QString("1.9"));
+
+        server.pages["/dl/fox"] = newer;
+        QSignalSpy installed(&updates, &Updates::installed);
+        updates.update("fox");
+        QTRY_COMPARE(installed.count(), 1);
+        QCOMPARE(library.entries().size(), 1);
+        QCOMPARE(library.entries().first().version, QString("1.10"));
+        QCOMPARE(library.entries().first().source, app.source); // for the next time
+        QCOMPARE("sha256:" + library.entries().first().sum, sum);
+        QCOMPARE(bytes(dir.filePath("Applications/Fox/data")), QByteArray("1.10"));
+        QCOMPARE(library.previous("fox").version, QString("1.9"));
+        updates.check(true);
+        QTest::qWait(300);
+        QVERIFY(updates.found().isEmpty());
+    }
+
+    void updatesFromTheMaker() {
+        QTemporaryDir dir;
+        const OwnData own(dir.filePath("data"));
+        Server server;
+        server.ranges = true;
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        const auto make = [&](const QByteArray &version, const QByteArray &commit) {
+            return pack(dir, "coder-" + version + ".tar.gz", {{"Coder/coder", program()}, {"Coder/resources/app/product.json",
+                "{\"nameLong\":\"Coder\",\"applicationName\":\"coder\",\"version\":\"" + version + "\",\"quality\":\"stable\",\"commit\":\""
+                + commit + "\",\"updateUrl\":\"" + server.address().toUtf8() + "\"}"}});
+        };
+        QCOMPARE(library.install(AppImage::read(make("1.5", "aaa")), true), QString());
+        const QByteArray newer = bytes(make("1.6", "bbb"));
+        const QString kind = QSysInfo::currentCpuArchitecture() == "arm64" ? "linux-arm64" : "linux-x64";
+        const QString place = "/api/update/" + kind + "/stable/";
+        Updates updates(library, dir.filePath("conf"), "unsquashfs", server.address(), true);
+        server.pages[place + "aaa"] = ""; // the newest already
+        updates.check(true);
+        QTRY_COMPARE(server.asked.size(), 1);
+        QTest::qWait(150);
+        QVERIFY(updates.found().isEmpty());
+
+        server.pages[place + "aaa"] = "{\"url\":\"" + server.address().toUtf8() + "/dl/coder.tar.gz\",\"productVersion\":\"1.6\",\"sha256hash\":\""
+            + QCryptographicHash::hash(newer, QCryptographicHash::Sha256).toHex() + "\"}";
+        server.pages["/dl/coder.tar.gz"] = newer;
+        updates.check(true);
+        QTRY_COMPARE(updates.found().size(), 1);
+        QCOMPARE(updates.found().value("coder").toMap().value("version").toString(), QString("1.6"));
+        QSignalSpy installed(&updates, &Updates::installed);
+        updates.update("coder");
+        QTRY_COMPARE(installed.count(), 1);
+        QCOMPARE(library.entries().size(), 1);
+        QCOMPARE(library.entries().first().version, QString("1.6"));
+        QVERIFY(updates.found().isEmpty());
+    }
+
     void findsAndInstallsAnUpdate() {
         QTemporaryDir dir;
         Server server;

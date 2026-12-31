@@ -73,9 +73,8 @@ itself when you open them. A few things differ:
   to open it with your archive program, or to unpack it beside the file if you have none.
 - An archive doesn't have to say what the app is called or how it looks, so Dropwell works
   that out. When it can't tell which file starts the app, it says so and changes nothing.
-- Dropwell can't look for newer versions of these apps. Many update themselves; for the
-  others, install the newer archive. If the app kept documents of
-  yours beside the program, they stay with the old version, which Dropwell keeps.
+- If an app kept documents of yours beside the program, they stay with the old version when
+  you replace it. Dropwell keeps that one, see "Go back to the old version".
 - Archives with source code are refused, since those have to be built first.
 - An app may need libraries that your system doesn't have. If it doesn't start, run it from
   a terminal to see which.
@@ -91,10 +90,17 @@ it and open it again to use the new version.
 - Dropwell compares the new version with the one you have and downloads only what differs,
   when the maker's website allows it. How much that saves depends on the app.
 - Some apps update themselves. Dropwell notices, and shows their new version.
-- This works for apps whose maker wrote an update address into the file. For any other
-  app, download the new version and open it: it replaces the one you have.
-- An update comes from the address in the app you already have, over a secure connection,
-  and is checked for damage before it replaces anything.
+- This works for:
+  - AppImages whose maker wrote an update address into the file
+  - apps you downloaded from a project's releases on GitHub with a browser that notes where
+    a download came from, as Chrome and other browsers made from Chromium do
+  - Visual Studio Code and editors made from it that use the same way to update
+
+  For any other app, download the new version and open it: it replaces the one you have.
+- An app you installed with an older Dropwell may have to be installed once more before
+  updates from GitHub are found.
+- An update comes from the place the app came from, over a secure connection, and is checked
+  for damage before it replaces anything.
 
 ### Go back to the old version
 

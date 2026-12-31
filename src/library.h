@@ -23,6 +23,8 @@ public:
         QString windowClass;
         QString comment;
         QString origin;
+        QString source;
+        QByteArray sum;
         QDateTime installed;
         QDateTime updated;
         // Set when the file is another one than Dropwell put there, as after

@@ -16,7 +16,7 @@ class QNetworkAccessManager;
 class QNetworkReply;
 
 // Looks for newer versions of the installed apps at the address each app's
-// maker wrote into it, and puts them in place when asked to.
+// maker wrote into it, or else on the page it came from, and puts them in place when asked to.
 class Updates : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool enabled READ enabled WRITE setEnabled NOTIFY enabledChanged)
@@ -59,6 +59,7 @@ private:
         QUrl url;
         qint64 length = 0;
         QByteArray sha1;
+        QByteArray sha256; // from makers that give this one instead
         QString version;
         QUrl control;
         bool prepared = false;
@@ -74,6 +75,11 @@ private:
 
     void ask(const Library::Entry &entry, const QString &address);
     void askGitHub(const Library::Entry &entry, const QStringList &parts);
+    // For apps that don't hold an address themselves.
+    void askProject(const Library::Entry &entry);
+    void askMaker(const Library::Entry &entry);
+    void measure(const Library::Entry &entry, const Offer &offer);
+    void remember(const QString &id, const Offer &offer);
     void readControlFile(const Library::Entry &entry, const QUrl &url, const QString &version);
     void compare(const Library::Entry &entry, const Offer &offer);
     static bool readOffer(const QHash<QByteArray, QByteArray> &fields, Offer &offer);

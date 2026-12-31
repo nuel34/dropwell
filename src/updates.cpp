@@ -1,5 +1,7 @@
 #include "updates.h"
 
+#include "parts.h"
+
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -16,6 +18,7 @@
 #include <QNetworkReply>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QSysInfo>
 #include <QThreadPool>
 #include <QVersionNumber>
 
@@ -145,21 +148,24 @@ void Updates::check(bool now) {
     for (const Library::Entry &entry : m_library.entries()) {
         if (m_jobs.contains(entry.id) || m_progress.contains(entry.id))
             continue;
-        if (!entry.folder.isEmpty())
-            continue; // archives say nothing about newer ones
         const QString group = "checked/" + entry.id + '/';
         const QDateTime last = m_settings.value(group + "time").toDateTime();
         if (!now && last.isValid() && last <= time && last.secsTo(time) < 24 * 60 * 60) {
             // What was found then is still good to show.
             const Offer offer{m_settings.value(group + "url").toUrl(), m_settings.value(group + "length").toLongLong(),
-                              m_settings.value(group + "sha1").toByteArray(), m_settings.value(group + "version").toString(),
+                              m_settings.value(group + "sha1").toByteArray(),
+                              m_settings.value(group + "sha256").toByteArray(), m_settings.value(group + "version").toString(),
                               m_settings.value(group + "control").toUrl(), false, {}};
             if (allowed(offer.url))
                 compare(entry, offer);
             continue;
         }
-        if (const QString address = AppImage::updateAddress(entry.file); !address.isEmpty())
+        if (const QString address = entry.folder.isEmpty() ? AppImage::updateAddress(entry.file) : QString(); !address.isEmpty())
             ask(entry, address);
+        else if (!entry.source.isEmpty())
+            askProject(entry);
+        else if (!entry.folder.isEmpty())
+            askMaker(entry);
     }
 }
 
@@ -204,6 +210,112 @@ void Updates::askGitHub(const Library::Entry &entry, const QStringList &parts) {
     });
 }
 
+void Updates::remember(const QString &id, const Offer &offer) {
+    const QString group = "checked/" + id + '/';
+    m_settings.setValue(group + "time", QDateTime::currentDateTimeUtc());
+    m_settings.setValue(group + "url", offer.url);
+    m_settings.setValue(group + "length", offer.length);
+    m_settings.setValue(group + "sha1", offer.sha1);
+    m_settings.setValue(group + "sha256", offer.sha256);
+    m_settings.setValue(group + "version", offer.version);
+    m_settings.setValue(group + "control", offer.control);
+}
+
+// The newest release of the project on GitHub that the app was downloaded from.
+void Updates::askProject(const Library::Entry &entry) {
+    static const QRegularExpression project("^(repos/[A-Za-z0-9_-][A-Za-z0-9._-]*/[A-Za-z0-9_-][A-Za-z0-9._-]*|repositories/[0-9]+)$");
+    const QString place = entry.source.section('|', 0, 0), name = entry.source.section('|', 1);
+    if (!project.match(place).hasMatch() || name.isEmpty())
+        return;
+    auto *reply = get(QUrl(m_github + '/' + place + "/releases/latest"));
+    connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+        if (reply->bytesAvailable() > largestAnswer)
+            reply->abort();
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, entry, name] {
+        if (reply->error() != QNetworkReply::NoError)
+            return;
+        const QJsonObject release = QJsonDocument::fromJson(reply->readAll()).object();
+        // The same file, with another version in its name.
+        static const QRegularExpression version("\\d+(\\.\\d+)+");
+        QString pattern;
+        qsizetype from = 0;
+        for (auto it = version.globalMatch(name); it.hasNext();) {
+            const auto match = it.next();
+            pattern += QRegularExpression::escape(name.mid(from, match.capturedStart() - from)) + "\\d+(\\.\\d+)*";
+            from = match.capturedEnd();
+        }
+        const QRegularExpression wanted('^' + pattern + QRegularExpression::escape(name.mid(from)) + '$');
+        QList<QJsonObject> fitting;
+        for (const QJsonValue &asset : release["assets"].toArray())
+            if (wanted.match(asset["name"].toString()).hasMatch())
+                fitting << asset.toObject();
+        Offer offer;
+        if (fitting.size() == 1) {
+            const QString digest = fitting.first()["digest"].toString();
+            offer.url = QUrl(fitting.first()["browser_download_url"].toString());
+            offer.length = fitting.first()["size"].toInteger();
+            offer.version = release["tag_name"].toString().left(40);
+            offer.sha256 = digest.startsWith("sha256:") ? digest.mid(7).toLatin1().toLower() : QByteArray();
+        }
+        static const QRegularExpression hash("^[0-9a-f]{64}$");
+        if (!allowed(offer.url) || offer.length <= 0 || offer.length >= largestApp
+            || !hash.match(QString::fromLatin1(offer.sha256)).hasMatch())
+            offer = {}; // nothing to be sure about, until tomorrow
+        remember(entry.id, offer);
+        compare(entry, offer);
+    });
+}
+
+// VS Code and its relatives say in one of their files whom to ask.
+void Updates::askMaker(const Library::Entry &entry) {
+    const QJsonObject product = QJsonDocument::fromJson(
+        parts::contents(entry.folder, entry.folder + "/resources/app/product.json", 4 * 1024 * 1024)).object();
+    static const QRegularExpression simple("^[A-Za-z0-9-]{1,64}$");
+    const QString quality = product["quality"].toString(), commit = product["commit"].toString();
+    const QUrl maker(product["updateUrl"].toString());
+    if (!allowed(maker) || !simple.match(quality).hasMatch() || !simple.match(commit).hasMatch())
+        return;
+    const QString kind = QSysInfo::currentCpuArchitecture() == "arm64" ? "linux-arm64" : "linux-x64";
+    auto *reply = get(QUrl(maker.toString(QUrl::StripTrailingSlash) + "/api/update/" + kind + '/' + quality + '/' + commit));
+    connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+        if (reply->bytesAvailable() > largestAnswer)
+            reply->abort();
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, entry] {
+        if (reply->error() != QNetworkReply::NoError)
+            return;
+        // An empty answer means that there is nothing newer.
+        const QJsonObject answer = QJsonDocument::fromJson(reply->readAll()).object();
+        Offer offer;
+        offer.url = QUrl(answer["url"].toString());
+        offer.version = answer["productVersion"].toString(answer["name"].toString()).left(40);
+        offer.sha256 = answer["sha256hash"].toString().toLatin1().toLower();
+        static const QRegularExpression hash("^[0-9a-f]{64}$");
+        if (!allowed(offer.url) || !offer.url.path().endsWith(".tar.gz") || !hash.match(QString::fromLatin1(offer.sha256)).hasMatch()) {
+            remember(entry.id, {});
+            return compare(entry, {});
+        }
+        measure(entry, offer);
+    });
+}
+
+// Asks for the first byte only, to hear how many there are.
+void Updates::measure(const Library::Entry &entry, const Offer &offer) {
+    auto *reply = get(offer.url, "bytes=0-0");
+    connect(reply, &QNetworkReply::metaDataChanged, this, [this, reply, entry, offer] {
+        const QByteArray range = reply->rawHeader("Content-Range");
+        Offer measured = offer;
+        measured.length = range.mid(range.lastIndexOf('/') + 1).toLongLong();
+        if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 206 && measured.length > 0 && measured.length < largestApp) {
+            remember(entry.id, measured);
+            compare(entry, measured);
+        }
+        if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200)
+            reply->abort(); // it would send all of it
+    });
+}
+
 // A .zsync file starts with a few lines about the newest version. The rest,
 // which can be large, is left where it is.
 void Updates::readControlFile(const Library::Entry &entry, const QUrl &url, const QString &version) {
@@ -226,13 +338,7 @@ void Updates::readControlFile(const Library::Entry &entry, const QUrl &url, cons
         offer.version = version.left(40);
         offer.control = url;
         if (fields && readOffer(*fields, offer) && allowed(offer.url)) {
-            const QString group = "checked/" + entry.id + '/';
-            m_settings.setValue(group + "time", QDateTime::currentDateTimeUtc());
-            m_settings.setValue(group + "url", offer.url);
-            m_settings.setValue(group + "length", offer.length);
-            m_settings.setValue(group + "sha1", offer.sha1);
-            m_settings.setValue(group + "version", offer.version);
-            m_settings.setValue(group + "control", offer.control);
+            remember(entry.id, offer);
             compare(entry, offer);
         }
         reply->abort();
@@ -255,6 +361,20 @@ bool Updates::readOffer(const QHash<QByteArray, QByteArray> &fields, Offer &offe
 void Updates::compare(const Library::Entry &entry, const Offer &offer) {
     if (isOlderOrSame(offer.version, entry.version))
         return;
+    if (offer.sha1.isEmpty()) {
+        // Without the old download, only the versions can tell.
+        const bool newer = !offer.sha256.isEmpty() && offer.sha256 != entry.sum
+            && (!entry.sum.isEmpty() || (!numberOf(offer.version).isNull() && !numberOf(entry.version).isNull()));
+        if (m_progress.contains(entry.id) || m_jobs.contains(entry.id) || !enabled())
+            return;
+        m_offers.remove(entry.id);
+        if (newer) {
+            m_offers.insert(entry.id, offer);
+            m_offers[entry.id].prepared = true; // there is no list of pieces
+        }
+        emit changed();
+        return;
+    }
     QThreadPool::globalInstance()->start([self = QPointer(this), entry, offer] {
         const QByteArray here = sha1Of(entry.file);
         QMetaObject::invokeMethod(qApp, [self, entry, offer, here] {
@@ -466,7 +586,7 @@ void Updates::fetchAll(const QString &id) {
     auto file = std::make_shared<QFile>(partOf(id));
     if (!file->open(QIODevice::WriteOnly | QIODevice::Truncate))
         return fail(id, tr("The Applications folder can't be written to."));
-    auto hash = std::make_shared<QCryptographicHash>(QCryptographicHash::Sha1);
+    auto hash = std::make_shared<QCryptographicHash>(offer.sha256.isEmpty() ? QCryptographicHash::Sha1 : QCryptographicHash::Sha256);
     const auto job = std::make_shared<Job>();
     m_jobs.insert(id, job);
     auto *reply = get(offer.url);
@@ -495,7 +615,7 @@ void Updates::fetchAll(const QString &id) {
         const bool written = file->flush();
         const bool whole = written && reply->error() == QNetworkReply::NoError && file->pos() == offer.length;
         file->close();
-        if (!whole || hash->result().toHex() != offer.sha1) {
+        if (!whole || hash->result().toHex() != (offer.sha256.isEmpty() ? offer.sha1 : offer.sha256)) {
             file->remove();
             return fail(id, whole ? tr("The download was damaged, so the app was left as it was.")
                                   : tr("The download did not finish, so the app was left as it was."));
@@ -505,18 +625,21 @@ void Updates::fetchAll(const QString &id) {
 }
 
 void Updates::put(const QString &id, const QString &file, const Offer &offer) {
-    QString name;
+    QString name, source, program;
     for (const Library::Entry &entry : m_library.entries())
-        if (entry.id == id)
+        if (entry.id == id) {
             name = entry.name;
+            source = entry.source;
+            program = entry.folder.isEmpty() ? QString() : entry.file.mid(entry.folder.size() + 1);
+        }
     if (name.isEmpty()) {
         QFile::remove(file);
         return fail(id, tr("This app is no longer there."));
     }
     auto locker = std::make_shared<QEventLoopLocker>();
-    QThreadPool::globalInstance()->start([self = QPointer(this), library = m_library, tool = m_unsquashfs, id, file, name,
+    QThreadPool::globalInstance()->start([self = QPointer(this), library = m_library, tool = m_unsquashfs, id, file, name, source, program,
                                           offer, locker] {
-        AppImage app = AppImage::read(file, tool);
+        AppImage app = AppImage::read(file, tool, program);
         QString problem;
         if (app.problem != AppImage::None) {
             problem = tr("The download is no app for this computer, so the app was left as it was.");
@@ -524,6 +647,8 @@ void Updates::put(const QString &id, const QString &file, const Offer &offer) {
             // It takes the old one's place whatever it calls itself now.
             app.name = name;
             app.origin = offer.url.host();
+            app.source = source;
+            app.sum = offer.sha256;
             if (app.version.isEmpty())
                 app.version = offer.version;
             QLibrary fuse("fuse", 2);
