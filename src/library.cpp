@@ -3,6 +3,7 @@
 #include "archive.h"
 #include "parts.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -57,6 +58,8 @@ QHash<QString, QString> readEntry(const QString &path) {
 const QString folderKey = "X-Dropwell-Folder";
 const QString sizeKey = "X-Dropwell-Size";
 const QString noIcon = "application-x-executable";
+const QString sourceKey = "X-Dropwell-Source";
+const QString sumKey = "X-Dropwell-Sum";
 const QString stampKey = "X-Dropwell-Stamp";
 
 QString stampOf(const QString &file) {
@@ -144,7 +147,7 @@ QList<Library::Entry> Library::entries() const {
                        values.value("X-AppImage-Version"), values.value("Icon"), file, values.value(folderKey),
                        values.contains(sizeKey) ? values.value(sizeKey).toLongLong() : QFileInfo(file).size(),
                        values.value("StartupWMClass"), values.value("Comment"),
-                       values.value("X-Dropwell-Origin"),
+                       values.value("X-Dropwell-Origin"), values.value(sourceKey), values.value(sumKey).toLatin1(),
                        QDateTime::fromString(values.value("X-Dropwell-Installed"), Qt::ISODate),
                        QDateTime::fromString(values.value("X-Dropwell-Updated"), Qt::ISODate),
                        stamp == values.value(stampKey) ? QString() : stamp};
@@ -376,6 +379,15 @@ QString Library::install(const AppImage &app, bool oldFuseHere) const {
             retire(id, before);
     }
 
+    // Tells this version from the next one, when nothing else does.
+    QByteArray sum = app.sum;
+    if (sum.isEmpty() && !app.source.isEmpty() && !inPlace) {
+        QFile download(app.path);
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        if (download.open(QIODevice::ReadOnly) && hash.addData(&download))
+            sum = hash.result().toHex();
+    }
+
     QString icon = noIcon;
     if (!app.icon.isEmpty()) {
         const QString path = m_data + "/dropwell/icons/" + id + '.' + app.iconSuffix;
@@ -406,6 +418,10 @@ QString Library::install(const AppImage &app, bool oldFuseHere) const {
         lines << "X-AppImage-Version=" + escaped(app.version);
     if (!app.origin.isEmpty())
         lines << "X-Dropwell-Origin=" + escaped(app.origin);
+    if (!app.source.isEmpty())
+        lines << sourceKey + '=' + escaped(app.source);
+    if (!sum.isEmpty())
+        lines << sumKey + '=' + QString::fromLatin1(sum);
     const QString now = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
     const QString first = replaces ? old.value("X-Dropwell-Installed") : QString();
     lines << "X-Dropwell-Installed=" + (first.isEmpty() ? now : first);
@@ -447,6 +463,7 @@ bool Library::readAgain(const QString &id, const QString &unsquashfs) const {
         return false;
     app.name = old.value("Name");
     app.origin = old.value("X-Dropwell-Origin");
+    app.source = old.value(sourceKey);
     // Without a stamp it is from an older Dropwell, and needn't have changed.
     if (app.version.isEmpty() && !old.contains(stampKey))
         app.version = old.value("X-AppImage-Version");

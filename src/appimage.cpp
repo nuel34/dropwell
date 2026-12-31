@@ -10,6 +10,7 @@
 #include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QUrl>
+#include <QUrlQuery>
 #include <QtEndian>
 
 #include <sys/resource.h>
@@ -68,10 +69,10 @@ bool unpack(const QString &tool, const QString &file, qint64 offset, const QStri
 QString nameFromFile(const QString &path) {
     return cleanName(QFileInfo(path).completeBaseName());
 }
-QString originOf(const QString &path) {
+QString addressOf(const QString &path) {
     QByteArray value(4096, 0);
     const auto length = getxattr(QFile::encodeName(path).constData(), "user.xdg.origin.url", value.data(), value.size());
-    return length > 0 ? QUrl(QString::fromUtf8(value.left(length))).host() : QString();
+    return length > 0 ? QString::fromUtf8(value.left(length)) : QString();
 }
 
 } // namespace
@@ -211,13 +212,42 @@ QString AppImage::updateAddress(const QString &path) {
     return {};
 }
 
+// Browsers write down where a download came from: either the address on the
+// project's page, or the one that GitHub sends them on to.
+QString AppImage::sourceOf(const QString &address, const QString &fileName) {
+    static const QRegularExpression page("^/([A-Za-z0-9_-][A-Za-z0-9._-]*/[A-Za-z0-9_-][A-Za-z0-9._-]*)/releases/(?:latest/)?download/(?:.*/)?([^/]+)$");
+    static const QRegularExpression storage("^/github-production-release-asset[^/]*/(\\d+)/");
+    static const QRegularExpression named("filename=\"?([^\";]+)");
+    const QUrl url(address);
+    if (url.scheme() != "https")
+        return {};
+    if (url.host() == "github.com") {
+        const auto match = page.match(url.path());
+        return match.hasMatch() ? "repos/" + match.captured(1) + '|' + plain(match.captured(2)) : QString();
+    }
+    if (!url.host().endsWith(".githubusercontent.com"))
+        return {};
+    const auto match = storage.match(url.path());
+    if (!match.hasMatch())
+        return {};
+    const QUrlQuery query(url);
+    QString disposition;
+    for (const char *key : {"rscd", "response-content-disposition"})
+        if (disposition.isEmpty())
+            disposition = QUrl::fromPercentEncoding(query.queryItemValue(key, QUrl::FullyEncoded).replace('+', ' ').toUtf8());
+    const QString name = named.match(disposition).captured(1).trimmed();
+    return "repositories/" + match.captured(1) + '|' + plain(name.isEmpty() ? fileName : name);
+}
+
 AppImage AppImage::read(const QString &path, const QString &unsquashfs, const QString &chosen) {
     AppImage app;
     const QFileInfo info(path);
     app.path = info.absoluteFilePath();
     app.size = info.size();
     app.name = nameFromFile(path);
-    app.origin = originOf(path);
+    const QString address = addressOf(path);
+    app.origin = QUrl(address).host();
+    app.source = sourceOf(address, info.fileName());
 
     QFile file(path);
     if (!info.isFile() || !file.open(QIODevice::ReadOnly)) {
@@ -228,6 +258,7 @@ AppImage AppImage::read(const QString &path, const QString &unsquashfs, const QS
     if (archive::isArchive(first)) {
         AppImage found = archive::read(path, chosen);
         found.origin = app.origin;
+        found.source = app.source;
         return found;
     }
     if (first.startsWith("!<arch>\ndebian") || first.startsWith("\xed\xab\xee\xdb")) {
