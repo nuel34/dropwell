@@ -82,6 +82,47 @@ QString Library::idFor(const QString &name) {
     return id.isEmpty() ? QString("app") : id;
 }
 
+// No id has a dot in it, so this can't be the entry of another app.
+QString Library::linksPath(const QString &id) const {
+    return m_data + "/applications/" + prefix + id + ".links.desktop";
+}
+
+bool Library::sameSite(const QString &one, const QString &other) {
+    const auto site = [](const QString &host) {
+        const QStringList parts = host.toLower().split('.', Qt::SkipEmptyParts);
+        // example.co.uk has a part more than example.com.
+        const int count = parts.size() > 2 && parts.last().size() == 2 && parts.at(parts.size() - 2).size() <= 3 ? 3 : 2;
+        const QString name = parts.mid(qMax<qsizetype>(0, parts.size() - count)).join('.');
+        return name == "githubusercontent.com" ? QString("github.com") : name;
+    };
+    return site(one) == site(other);
+}
+
+QString Library::otherOrigin(const AppImage &app) const {
+    const auto old = readEntry(entryPath(idFor(app.name)));
+    const QString origin = old.value("X-Dropwell-Origin");
+    if (origin.isEmpty() || !QFileInfo::exists(old.value(marker)) || (!app.origin.isEmpty() && sameSite(origin, app.origin)))
+        return {};
+    return origin;
+}
+
+// xdg-open and xdg-mime can't read a path in quotes, so links and files would
+// not open with an app that needs them.
+QString Library::starterFor(const QString &id, const QString &file) const {
+    static const QRegularExpression simple("^[A-Za-z0-9/._+-]+$");
+    const QString path = starterPath(id);
+    if (simple.match(file).hasMatch() || !simple.match(path).hasMatch()) {
+        QFile::remove(path);
+        return simple.match(file).hasMatch() ? file : quoted(file);
+    }
+    QSaveFile out(path);
+    const QString script = "#!/bin/sh\n# Made by Dropwell.\nexec '" + QString(file).replace("'", "'\\''") + "' \"$@\"\n";
+    if (!QDir().mkpath(QFileInfo(path).path()) || !out.open(QIODevice::WriteOnly) || out.write(script.toUtf8()) < 0
+        || !out.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner) || !out.commit())
+        return quoted(file);
+    return path;
+}
+
 QString Library::entryPath(const QString &id) const {
     return m_data + "/applications/" + prefix + id + ".desktop";
 }
@@ -98,7 +139,8 @@ QList<Library::Entry> Library::entries() const {
         const QString stamp = stampOf(file);
         found << Entry{info.completeBaseName().mid(prefix.size()), values.value("Name"),
                        values.value("X-AppImage-Version"), values.value("Icon"), file, values.value(folderKey),
-                       values.contains(sizeKey) ? values.value(sizeKey).toLongLong() : QFileInfo(file).size(), values.value("Comment"),
+                       values.contains(sizeKey) ? values.value(sizeKey).toLongLong() : QFileInfo(file).size(),
+                       values.value("StartupWMClass"), values.value("Comment"),
                        values.value("X-Dropwell-Origin"),
                        QDateTime::fromString(values.value("X-Dropwell-Installed"), Qt::ISODate),
                        QDateTime::fromString(values.value("X-Dropwell-Updated"), Qt::ISODate),
@@ -242,7 +284,11 @@ QString Library::install(const AppImage &app, bool oldFuseHere) const {
     // Older ones need a library that many systems no longer have. They can
     // also unpack themselves, which only takes longer to start.
     const QString start = app.needsOldFuse && !oldFuseHere ? "env APPIMAGE_EXTRACT_AND_RUN=1 " : "";
-    lines << "Exec=" + (start + quoted(file) + ' ' + app.arguments.join(' ')).trimmed()
+    const bool opensThings = !app.mimeTypes.isEmpty() || !app.linkTypes.isEmpty();
+    const QString program = opensThings ? starterFor(id, file) : quoted(file);
+    if (!opensThings)
+        QFile::remove(starterPath(id));
+    lines << "Exec=" + (start + program + ' ' + app.arguments.join(' ')).trimmed()
           << "TryExec=" + escaped(file) << "Icon=" + escaped(icon) << "Terminal=false";
     if (!app.categories.isEmpty())
         lines << "Categories=" + escaped(app.categories);
@@ -270,6 +316,15 @@ QString Library::install(const AppImage &app, bool oldFuseHere) const {
         lines << folderKey + '=' + escaped(folder) << sizeKey + '=' + QString::number(app.size);
     lines << stampKey + '=' + stamp;
     lines << marker + '=' + escaped(file);
+    QFile::remove(linksPath(id));
+    if (!app.linkTypes.isEmpty()) {
+        QSaveFile links(linksPath(id));
+        const QStringList link{"[Desktop Entry]", "Type=Application", "Name=" + escaped(app.name), "NoDisplay=true",
+                               "Exec=" + start + program + ' ' + app.linkArguments, "Icon=" + escaped(icon), "Terminal=false",
+                               "MimeType=" + escaped(app.linkTypes)};
+        if (links.open(QIODevice::WriteOnly) && links.write(link.join('\n').toUtf8() + '\n') > 0)
+            links.commit();
+    }
     QSaveFile out(entryPath(id));
     if (!out.open(QIODevice::WriteOnly) || out.write(lines.join('\n').toUtf8() + '\n') < 0 || !out.commit())
         return tr("The app is in Applications, but could not be added to the launcher.");
@@ -361,6 +416,8 @@ QString Library::remove(const QString &id) const {
     if (QFileInfo::exists(file) && !QFile::moveToTrash(folder.isEmpty() ? file : folder))
         return tr("The app could not be moved to the trash.");
     QFile::remove(entryPath(id));
+    QFile::remove(linksPath(id));
+    QFile::remove(starterPath(id));
     // It starts nothing any more.
     if (!twin.isEmpty())
         QFile::moveToTrash(twin);
@@ -378,7 +435,13 @@ bool Library::open(const QString &id) const {
     QStringList words{file};
     // The launcher fills in files where there is a percent sign; here are none.
     const QString line = values.value("Exec");
-    for (const QString &word : line.mid(line.lastIndexOf('"') + 1).split(' ', Qt::SkipEmptyParts))
+    QString rest = line.mid(line.lastIndexOf('"') + 1);
+    for (const QString &program : {file, starterPath(id)})
+        if (const qsizetype at = line.indexOf(program + ' '); !line.contains('"') && at >= 0)
+            rest = line.mid(at + program.size());
+    if (rest == line)
+        rest.clear();
+    for (const QString &word : rest.split(' ', Qt::SkipEmptyParts))
         if (!word.startsWith('%'))
             words << word;
     QProcess process;

@@ -80,10 +80,13 @@ ApplicationWindow {
         id: ask
         objectName: "ask"
         property var app: ({ id: "", name: "" })
-        function askAbout(app) { ask.app = app; ask.open(); }
-        text: qsTr("Move %1 to the trash? Its settings and documents stay.").arg(ask.app.name)
+        readonly property bool found: backend.leftovers.id !== undefined && backend.leftovers.id === ask.app.id
+        function askAbout(app) { ask.app = app; backend.findLeftovers(app.id); ask.open(); }
+        text: qsTr("Move %1 to the trash?").arg(ask.app.name) + (ask.found ? "" : " " + qsTr("Its settings and documents stay."))
+        extra: ask.found ? qsTr("Also its settings and data (%1)").arg(backend.leftovers.size) : ""
+        extraNote: ask.found ? backend.leftovers.folders.join("\n") : ""
         action: qsTr("Move to trash")
-        onAccepted: backend.remove(ask.app.id)
+        onAccepted: backend.remove(ask.app.id, ask.extraChosen)
     }
 
     Question {

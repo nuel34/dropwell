@@ -21,6 +21,8 @@ struct AppImage {
     QString categories;
     QString mimeTypes;
     QString windowClass;
+    QString linkTypes;    // links that open the app with other arguments
+    QString linkArguments;
     QStringList arguments; // what the app wants on its command line
     QByteArray icon;
     QString iconName;   // what the app calls its picture

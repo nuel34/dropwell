@@ -53,7 +53,9 @@ To update, download the new version and run the same command again.
 The app is now in your launcher. Dropwell asks whether to move the file you downloaded to
 the trash, since you no longer need it.
 
-Nobody checks AppImages for you, so only install those from a maker you trust.
+Nobody checks AppImages for you, so only install those from a maker you trust. When you
+replace an app with one from another website, Dropwell warns you. It can't tell two projects
+on the same website, such as GitHub, apart.
 
 ### Apps in an archive
 
@@ -65,6 +67,8 @@ itself when you open them. A few things differ:
   you choose. It is often the one named like the app.
 - After installing, Dropwell checks that your system has the libraries the app needs, and
   names those it doesn't have. Your package manager can usually install them.
+- Editors made from VS Code also open their own links, so signing in works, and browsers
+  made from Firefox can be chosen as the default browser. Your defaults are not changed.
 - An archive with something else in it, such as documents, isn't installed. Dropwell offers
   to open it with your archive program, or to unpack it beside the file if you have none.
 - An archive doesn't have to say what the app is called or how it looks, so Dropwell works
@@ -95,8 +99,13 @@ it and open it again to use the new version.
 ## 5. Remove an app
 
 Open **Dropwell** from your launcher and drag the app onto the trash, or select it and
-press Delete. It goes to your desktop's trash, so you can still get it back. The app's
-own settings and your documents are kept.
+press Delete. It goes to your desktop's trash, so you can still get it back.
+
+The app's settings and data are kept, unless you tick **Also its settings and data**. The
+folders that would go are listed below it, and they go to the trash as well. This can include
+things you made in the app, so look at the list first. The box is only there when Dropwell
+finds folders with the app's name, and not when your distribution's package manager has the
+same app, since both would use them.
 
 ## Shortcuts
 
