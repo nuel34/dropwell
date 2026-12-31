@@ -31,7 +31,7 @@ public:
     };
 
     // Tests pass folders of their own.
-    explicit Library(const QString &applications = {}, const QString &data = {});
+    explicit Library(const QString &applications = {}, const QString &data = {}, const QString &settings = {});
 
     QString entriesFolder() const { return m_data + "/applications"; }
     QString folder() const { return m_applications; }
@@ -50,10 +50,28 @@ public:
     QString remove(const QString &id) const;
     bool open(const QString &id) const;
 
+    // The version that an app had before, which is kept to go back to.
+    struct Previous {
+        bool there = false;
+        QString version;
+        qint64 size = 0;
+    };
+    Previous previous(const QString &id) const;
+    // Changes places with it, so that this can be undone the same way.
+    QString goBack(const QString &id) const;
+    bool keepsOld() const;
+    void setKeepsOld(bool keep) const;
+
     static QString idFor(const QString &name);
 
 private:
     QString installFolder(const AppImage &app, const QString &id, const QString &before, QString *program) const;
+    QString previousFolder(const QString &id) const { return m_applications + "/.previous/" + id; }
+    // Moves an app, with its place in the launcher, into an empty folder.
+    bool setAside(const QString &id, const QString &app, const QString &to) const;
+    // Puts an app that is about to be replaced where it can be found again.
+    bool retire(const QString &id, const QString &app) const;
+    void discardPrevious(const QString &id) const;
     bool isOurFolder(const QString &folder) const;
     // The entry an app has made for itself, if any.
     QString twinOf(const QString &name, const QString &file) const;
@@ -66,4 +84,5 @@ private:
 
     QString m_applications;
     QString m_data;
+    QString m_settings;
 };

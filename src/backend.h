@@ -27,6 +27,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString otherProgram READ otherProgram NOTIFY changed)
     // What an app that may be removed has kept: its id, how much and where.
     Q_PROPERTY(QVariantMap leftovers READ leftovers NOTIFY leftoversChanged)
+    Q_PROPERTY(bool keepsOld READ keepsOld WRITE setKeepsOld NOTIFY keepsOldChanged)
     Q_PROPERTY(QVariantList apps READ apps NOTIFY appsChanged)
 
 public:
@@ -40,6 +41,8 @@ public:
     QStringList choices() const { return m_choices; }
     QString otherProgram() const { return m_program.name; }
     QVariantMap leftovers() const { return m_leftovers; }
+    bool keepsOld() const { return m_library.keepsOld(); }
+    void setKeepsOld(bool keep);
     QVariantList apps() const { return m_apps; }
 
     Q_INVOKABLE void read(const QUrl &file);
@@ -55,6 +58,8 @@ public:
     Q_INVOKABLE void findLeftovers(const QString &id);
     // `leftovers` also removes those that were found.
     Q_INVOKABLE void remove(const QString &id, bool leftovers = false);
+    // Returns what went wrong, or an empty text.
+    Q_INVOKABLE QString goBack(const QString &id);
     Q_INVOKABLE void refresh();
 
 signals:
@@ -62,6 +67,7 @@ signals:
     void changed();
     void appsChanged();
     void leftoversChanged();
+    void keepsOldChanged();
     void removing(const QString &id);
 
 private:

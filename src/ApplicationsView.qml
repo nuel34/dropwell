@@ -17,6 +17,16 @@ Item {
         font.pixelSize: 20
     }
     Switch {
+        objectName: "oldSwitch"
+        anchors { verticalCenter: heading.verticalCenter; right: updatesSwitch.left; rightMargin: 4 }
+        visible: backend.apps.length > 0
+        focusPolicy: Qt.NoFocus
+        text: qsTr("Keep old versions")
+        checked: backend.keepsOld
+        onToggled: backend.keepsOld = checked
+    }
+    Switch {
+        id: updatesSwitch
         objectName: "updatesSwitch"
         anchors { verticalCenter: heading.verticalCenter; right: parent.right; rightMargin: 24 }
         visible: backend.apps.length > 0
