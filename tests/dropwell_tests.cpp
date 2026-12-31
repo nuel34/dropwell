@@ -1525,7 +1525,13 @@ private slots:
         QVERIFY(QFile::rename(theirs, dir.filePath("away")));
         library.hideTwins();
         QVERIFY(!bytes(ours).contains("NoDisplay"));
-        QVERIFY(QFile::rename(dir.filePath("away"), theirs));
+        // One that starts it through a script.
+        QVERIFY(write(theirs, "[Desktop Entry]\nName=Chat\nExec=/usr/bin/true %U\nTryExec=/usr/bin/true\n"));
+        library.hideTwins();
+        QVERIFY(!bytes(ours).contains("NoDisplay"));
+        QVERIFY(write(theirs, "[Desktop Entry]\nName=Chat\nExec=/usr/bin/true %U\nTryExec=" + file.toUtf8() + "\n"));
+        library.hideTwins();
+        QVERIFY(bytes(ours).contains("\nNoDisplay=true\n"));
 
         QCOMPARE(library.remove("chat"), QString());
         QVERIFY(!QFileInfo::exists(ours));
