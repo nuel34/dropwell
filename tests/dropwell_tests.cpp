@@ -1309,6 +1309,63 @@ private slots:
         }
     }
 
+    void installsSeveralAtOnce() {
+        QTemporaryDir dir;
+        const OwnData own(dir.filePath("data"));
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        AppImage had = AppImage::read(pack(dir, "Old.tar.gz", {{"Old/old", program()}}));
+        had.origin = "old.example";
+        QCOMPARE(library.install(had, true), QString());
+        QVERIFY(write(dir.filePath("words.txt"), "words"));
+        const QStringList paths{pack(dir, "One.tar.gz", {{"One/one", program()}}), pack(dir, "Two.tar.gz", {{"Two/two", program()}}),
+                                dir.filePath("words.txt"), pack(dir, "One-again.tar.gz", {{"One/one", program()}}),
+                                dir.filePath("Old.tar.gz"), pack(dir, "Three.tar.gz", {{"Three/three", program()}})};
+        QList<QUrl> urls;
+        for (const QString &path : paths)
+            urls << QUrl::fromLocalFile(path);
+        urls << urls.first(); // the same file twice is one
+        Backend backend(library);
+        const auto column = [&](const char *key) {
+            QVariantList values;
+            for (const QVariant &app : backend.several())
+                values << app.toMap().value(key);
+            return values;
+        };
+        backend.readAll(urls);
+        QTRY_COMPARE(backend.state(), QString("several"));
+        QCOMPARE(backend.several().size(), 6);
+        QCOMPARE(column("ok"), (QVariantList{true, true, false, false, true, true}));
+        // The one that is from elsewhere needs a yes of its own.
+        QCOMPARE(column("careful").at(4), QVariant(true));
+        QCOMPARE(column("chosen").at(4), QVariant(false));
+        QVERIFY(!backend.several().at(2).toMap().value("note").toString().isEmpty());
+        // What can't be installed can't be chosen either.
+        backend.toggle(2);
+        backend.toggle(99);
+        QCOMPARE(column("chosen").at(2), QVariant(false));
+        backend.toggle(5);
+        QCOMPARE(column("chosen").at(5), QVariant(false));
+
+        backend.installSeveral();
+        backend.readAll(urls); // not in the middle of it
+        QTRY_COMPARE(backend.state(), QString("finished"));
+        QCOMPARE(column("done").mid(0, 3), (QVariantList{true, true, false}));
+        QCOMPARE(column("done").mid(4), (QVariantList{false, false}));
+        QVERIFY(QFileInfo::exists(dir.filePath("Applications/One")) && QFileInfo::exists(dir.filePath("Applications/Two")));
+        QVERIFY(!QFileInfo::exists(dir.filePath("Applications/Three")));
+        QVERIFY(!backend.downloads().isEmpty());
+        backend.answerDownloads(true);
+        QVERIFY(backend.downloads().isEmpty());
+        QVERIFY(!QFileInfo::exists(paths.at(0)) && !QFileInfo::exists(paths.at(1)));
+        for (const int kept : {2, 4, 5})
+            QVERIFY(QFileInfo::exists(paths.at(kept)));
+
+        // One file goes the usual way.
+        backend.showApplications();
+        backend.readAll({urls.at(5)});
+        QTRY_COMPARE(backend.state(), QString("ready"));
+    }
+
     void goesBackToTheOldVersion() {
         QTemporaryDir dir;
         const OwnData own(dir.filePath("data"));
@@ -1815,6 +1872,26 @@ private slots:
         QTRY_VERIFY(library.entries().isEmpty());
         QVERIFY(!QFile::exists(dir.filePath("Applications/Field Notes.AppImage")));
         QTRY_VERIFY(!ask->property("visible").toBool());
+
+        // Two at once, with the keyboard.
+        const QString first = pack(dir, "First.tar.gz", {{"First/first", program()}}), second = pack(dir, "Second.tar.gz", {{"Second/second", program()}});
+        backend.readAll({QUrl::fromLocalFile(first), QUrl::fromLocalFile(second)});
+        QTRY_COMPARE(backend.state(), QString("several"));
+        QTRY_VERIFY(item(window->contentItem(), "choose-1"));
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(!item(window->contentItem(), "choose-1")->property("checked").toBool());
+        QTest::mouseClick(window, Qt::LeftButton, {}, middle(item(window->contentItem(), "choose-1")));
+        QTRY_VERIFY(item(window->contentItem(), "choose-1")->property("checked").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        auto *askDownloads = window->findChild<QObject *>("askDownloads");
+        QTRY_VERIFY(askDownloads->property("opened").toBool());
+        QCOMPARE(library.entries().size(), 2);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!askDownloads->property("visible").toBool());
+        QVERIFY(QFileInfo::exists(first) && QFileInfo::exists(second));
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend.state(), QString());
 
         auto *help = window->findChild<QObject *>("help");
         QTest::keyClick(window, '?');

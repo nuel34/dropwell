@@ -25,6 +25,10 @@ class Backend : public QObject {
     // An archive without an app in it, which another program can still open.
     Q_PROPERTY(bool otherArchive READ otherArchive NOTIFY changed)
     Q_PROPERTY(QString otherProgram READ otherProgram NOTIFY changed)
+    // Files that were dropped together, and how large those are that are no
+    // longer needed. The states for them: looking, several, putting, finished.
+    Q_PROPERTY(QVariantList several READ several NOTIFY changed)
+    Q_PROPERTY(QString downloads READ downloads NOTIFY changed)
     // What an app that may be removed has kept: its id, how much and where.
     Q_PROPERTY(QVariantMap leftovers READ leftovers NOTIFY leftoversChanged)
     Q_PROPERTY(bool keepsOld READ keepsOld WRITE setKeepsOld NOTIFY keepsOldChanged)
@@ -46,6 +50,12 @@ public:
     QVariantList apps() const { return m_apps; }
 
     Q_INVOKABLE void read(const QUrl &file);
+    QVariantList several() const { return m_several; }
+    QString downloads() const { return m_downloads; }
+    Q_INVOKABLE void readAll(const QList<QUrl> &files);
+    Q_INVOKABLE void toggle(int index);
+    Q_INVOKABLE void installSeveral();
+    Q_INVOKABLE void answerDownloads(bool trash);
     Q_INVOKABLE void choose(int choice);
     Q_INVOKABLE void install();
     // What becomes of the downloaded file, once the app is installed.
@@ -72,6 +82,11 @@ signals:
 
 private:
     void readFile(const QString &path, const QString &program = {});
+    static QString textOf(AppImage::Problem problem);
+    QString iconOf(const AppImage &app, const QString &name) const;
+    bool isLeftover(const AppImage &app) const;
+    bool isBusy() const { return m_state == "installing" || m_state == "unpacking" || m_state == "putting"; }
+    void addToSeveral(const AppImage &app);
     void set(const QString &state, const QString &error = {});
 
     Library m_library;
@@ -81,6 +96,9 @@ private:
     QTemporaryDir m_folder; // for the icon of an app that isn't installed yet
     AppImage m_app;
     QVariantMap m_leftovers;
+    QList<AppImage> m_files; // as in m_several
+    QVariantList m_several;
+    QString m_downloads;
     QString m_other;
     QStringList m_choices;
     handover::Program m_program;
