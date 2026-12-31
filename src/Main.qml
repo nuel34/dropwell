@@ -45,6 +45,11 @@ ApplicationWindow {
     }
     Shortcut { sequence: "F5"; enabled: !win.installing && !win.asking; onActivated: updates.check(true) }
     Shortcut {
+        sequence: "D"
+        enabled: !win.installing && !win.asking && applications.canGetDropwell
+        onActivated: applications.getDropwell()
+    }
+    Shortcut {
         sequence: "Delete"
         enabled: !win.installing && !win.asking && applications.chosen !== undefined
         onActivated: ask.askAbout(applications.chosen)
@@ -142,6 +147,7 @@ ApplicationWindow {
                     { keys: "Enter", action: qsTr("Install the app, or open it") },
                     { keys: "Space", action: qsTr("Show what is known about the chosen app") },
                     { keys: "F5", action: qsTr("Look for updates now") },
+                    { keys: "D", action: qsTr("Open the download page of a newer Dropwell") },
                     { keys: "Delete", action: qsTr("Move the chosen app to the trash") },
                     { keys: "Esc", action: qsTr("Back to Applications, or close") },
                     { keys: "?", action: qsTr("Show or hide the shortcuts") },

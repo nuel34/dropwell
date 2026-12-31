@@ -41,7 +41,7 @@ These are for 64-bit Intel and AMD processors. The release tells how to check th
 genuine. For another system or processor, [build it yourself](#build-it-yourself).
 
 Dropwell tells you at the bottom of its window when a newer version of itself is out. To
-update, click **Download page**, download the new file and run the same command again.
+update, click **Download page** or press D, download the new file and run the same command again.
 
 ## 2. Open files with Dropwell
 
@@ -147,6 +147,7 @@ same app, since both would use them.
 | Enter | Install the app that is shown, or open the selected one |
 | Space | Show what is known about the selected app |
 | F5 | Look for updates now |
+| D | Open the download page, when a newer Dropwell is out |
 | Arrow keys | Select an app |
 | Delete | Move the selected app to the trash |
 | Esc | Back to Applications, or close |

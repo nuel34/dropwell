@@ -23,6 +23,7 @@
 #include <QVersionNumber>
 
 #include <memory>
+#include <utility>
 
 namespace {
 
@@ -42,6 +43,12 @@ QByteArray sha1Of(const QString &path) {
 QVersionNumber numberOf(const QString &version) {
     static const QRegularExpression number("^v?(\\d+(\\.\\d+)+)");
     return QVersionNumber::fromString(number.match(version).captured(1));
+}
+
+// "0.2.0" for "v0.2.0", and nothing for what isn't a plain release.
+QString releaseOf(const QString &tag) {
+    static const QRegularExpression release(QRegularExpression::anchoredPattern("v(\\d{1,6}(\\.\\d{1,6}){1,3})"));
+    return release.match(tag).captured(1);
 }
 
 // Within the last day. A time still to come is from a clock that was wrong.
@@ -114,6 +121,9 @@ void Updates::setEnabled(bool enabled) {
     } else {
         m_offers.clear();
         m_newDropwell.clear();
+        // Forgotten first, since its end is told at once.
+        if (const auto reply = std::exchange(m_askingDropwell, nullptr))
+            reply->abort();
         emit changed();
     }
 }
@@ -178,7 +188,7 @@ void Updates::check(bool now) {
 // Dropwell only tells about its own new version: a package belongs to the
 // system, so putting it in place takes the password it never asks for.
 void Updates::checkDropwell(bool now) {
-    if (m_ownVersion.isEmpty())
+    if (m_ownVersion.isEmpty() || m_askingDropwell)
         return;
     if (!now && isRecent(m_settings.value("dropwell/time").toDateTime()))
         return compareDropwell(m_settings.value("dropwell/version").toString());
@@ -186,23 +196,27 @@ void Updates::checkDropwell(bool now) {
     if (!allowed(url))
         return;
     auto *reply = get(url);
+    m_askingDropwell = reply;
     connect(reply, &QNetworkReply::readyRead, reply, [reply] {
         if (reply->bytesAvailable() > largestAnswer)
             reply->abort();
     });
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        if (m_askingDropwell == reply)
+            m_askingDropwell = nullptr;
         if (reply->error() != QNetworkReply::NoError)
             return;
         const QString tag = QJsonDocument::fromJson(reply->readAll()).object()["tag_name"].toString();
+        if (releaseOf(tag).isEmpty())
+            return; // no real answer, so the next look asks again
         m_settings.setValue("dropwell/time", QDateTime::currentDateTimeUtc());
-        m_settings.setValue("dropwell/version", tag.left(40));
+        m_settings.setValue("dropwell/version", tag);
         compareDropwell(tag);
     });
 }
 
-void Updates::compareDropwell(const QString &offered) {
-    static const QRegularExpression release("^v(\\d{1,6}(\\.\\d{1,6}){1,3})$");
-    const QString version = release.match(offered).captured(1);
+void Updates::compareDropwell(const QString &tag) {
+    const QString version = releaseOf(tag);
     const QString newer = enabled() && !version.isEmpty() && !isOlderOrSame(version, m_ownVersion) ? version : QString();
     if (newer == m_newDropwell)
         return;
