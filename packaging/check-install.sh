@@ -31,7 +31,7 @@ dropwell --version
 
 useradd -m tester
 mkdir -p /tmp/app/Checker
-cp "$(command -v true)" /tmp/app/Checker/checker
+cp /usr/bin/true /tmp/app/Checker/checker
 tar -C /tmp/app -czf /tmp/checker.tar.gz Checker
 chmod 644 /tmp/checker.tar.gz
 Xvfb :9 -screen 0 1280x800x24 >/dev/null 2>&1 &
