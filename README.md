@@ -4,6 +4,8 @@
 
 Install apps on Linux by dragging them into a folder, as on a Mac.
 
+<img src="docs/install.gif" width="640" alt="An app is dragged onto the Applications folder, and is then installed">
+
 Many Linux apps can be downloaded as one file, an **AppImage**. On its own such a file
 has no icon, isn't in your launcher, and has to be allowed to run by hand. Open it with
 Dropwell and you see the app beside your Applications folder. Drag it across, and it is
@@ -12,6 +14,7 @@ installed.
 - Puts the app in your launcher, with its real name and picture
 - Drag an app to the trash to remove it
 - Tells you when a newer version is out, and puts it in place with one click
+- Keeps the old version, so you can go back to it
 - Shows what is known about each app: version, size, where it came from and when
 - Never asks for a password: apps go into your own home folder
 - Shows where the file was downloaded from, when your browser noted it, and never runs an
@@ -64,6 +67,8 @@ Dropwell lists the apps with their size and where they came from. Untick those y
 want, then click **Install**. Files that hold no app stay in the list with the reason. An app
 from another website than the one you have starts unticked.
 
+<img src="docs/several.png" width="640" alt="Three apps in a list, each with a tick, its size and where it was downloaded from">
+
 ### Apps in an archive
 
 Open the archive, or drop it on the Dropwell window; the rest is the same. In the Folio file
@@ -87,6 +92,8 @@ itself when you open them. A few things differ:
   a terminal to see which.
 
 ## 4. Update an app
+
+<img src="docs/applications.png" width="640" alt="The Applications window with the installed apps, and a trash can to drag them to">
 
 Open **Dropwell**. An app with an arrow on its picture has a newer version. Click the
 arrow to see how large the download is, then click **Update**. If the app is open, close
