@@ -17,7 +17,8 @@ Popup {
         : root.newer.part ? qsTr("%1 instead of %2").arg(root.newer.part).arg(root.newer.size)
         : root.newer.size
 
-    function show(id) { root.appId = id; root.open(); }
+    property string backProblem
+    function show(id) { root.appId = id; root.backProblem = ""; root.open(); }
     // Only once someone looks: it takes a small download of its own.
     onNewerChanged: if (opened && newer) updates.prepare(appId)
     onOpened: if (newer) updates.prepare(appId)
@@ -69,6 +70,7 @@ Popup {
                 model: [
                     [qsTr("Version"), root.app.version], [qsTr("Size"), root.app.size], [qsTr("Came from"), root.app.origin],
                     [qsTr("Installed"), root.date(root.app.installed)], [qsTr("Updated"), root.date(root.app.updated)],
+                    [qsTr("Kept as well"), root.app.old ? (root.app.oldVersion ? qsTr("version %1, %2").arg(root.app.oldVersion).arg(root.app.oldSize) : qsTr("the version before, %1").arg(root.app.oldSize)) : ""],
                     [qsTr("File"), root.app.file]
                 ].filter(row => row[1]).reduce((all, row) => all.concat([{ text: row[0], name: true }, { text: row[1], name: false }]), [])
                 delegate: Label {
@@ -89,8 +91,9 @@ Popup {
             visible: text !== ""
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
-            color: root.problem && theme.colors.red ? theme.colors.red : theme.foreground
+            color: (root.problem || root.backProblem) && theme.colors.red ? theme.colors.red : theme.foreground
             text: root.updating ? qsTr("Updating…")
+                : root.backProblem ? root.backProblem
                 : root.problem ? root.problem
                 : !root.newer ? ""
                 : root.newer.version ? qsTr("A newer version is available: %1. Download: %2.").arg(root.newer.version).arg(root.download)
@@ -120,6 +123,15 @@ Popup {
                 visible: !root.updating
                 text: qsTr("Open")
                 onClicked: { root.close(); backend.open(root.appId) }
+            }
+            Button {
+                objectName: "backButton"
+                flat: true
+                focusPolicy: Qt.NoFocus
+                Material.roundedScale: theme.radius
+                visible: !!root.app.old && !root.updating
+                text: root.app.oldVersion && root.app.oldVersion.length < 13 ? qsTr("Switch to %1").arg(root.app.oldVersion) : qsTr("Switch back")
+                onClicked: { root.backProblem = backend.goBack(root.appId); updates.check(); }
             }
             AccentButton {
                 objectName: "updateButton"

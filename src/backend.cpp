@@ -211,13 +211,26 @@ void Backend::remove(const QString &id, bool leftovers) {
     set(m_state, error);
 }
 
+void Backend::setKeepsOld(bool keep) {
+    m_library.setKeepsOld(keep);
+    emit keepsOldChanged();
+}
+
+QString Backend::goBack(const QString &id) {
+    const QString error = m_library.goBack(id);
+    refresh();
+    return error;
+}
+
 void Backend::refresh() {
     if (m_watcher.directories().isEmpty() && QFileInfo::exists(m_library.entriesFolder()))
         m_watcher.addPath(m_library.entriesFolder());
     m_library.hideTwins();
     QVariantList apps;
     for (const Library::Entry &entry : m_library.entries()) {
-        apps << QVariantMap{{"comment", entry.comment}, {"origin", entry.origin}, {"file", entry.folder.isEmpty() ? entry.file : entry.folder},
+        const Library::Previous old = m_library.previous(entry.id);
+        apps << QVariantMap{{"old", old.there}, {"oldVersion", old.version},
+                            {"oldSize", QLocale().formattedDataSize(old.size, 0, QLocale::DataSizeSIFormat)}, {"comment", entry.comment}, {"origin", entry.origin}, {"file", entry.folder.isEmpty() ? entry.file : entry.folder},
                             {"size", QLocale().formattedDataSize(entry.size, 0, QLocale::DataSizeSIFormat)},
                             {"installed", entry.installed.toLocalTime()}, {"updated", entry.updated.toLocalTime()}, {"id", entry.id}, {"name", entry.name}, {"version", entry.version},
                               {"icon", entry.icon.startsWith('/') ? QUrl::fromLocalFile(entry.icon).toString() : QString()}};

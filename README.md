@@ -74,8 +74,8 @@ itself when you open them. A few things differ:
 - An archive doesn't have to say what the app is called or how it looks, so Dropwell works
   that out. When it can't tell which file starts the app, it says so and changes nothing.
 - Dropwell can't look for newer versions of these apps. Many update themselves; for the
-  others, install the newer archive. The old version goes to the trash, in case the app
-  kept documents of yours beside the program.
+  others, install the newer archive. If the app kept documents of
+  yours beside the program, they stay with the old version, which Dropwell keeps.
 - Archives with source code are refused, since those have to be built first.
 - An app may need libraries that your system doesn't have. If it doesn't start, run it from
   a terminal to see which.
@@ -95,6 +95,17 @@ it and open it again to use the new version.
   app, download the new version and open it: it replaces the one you have.
 - An update comes from the address in the app you already have, over a secure connection,
   and is checked for damage before it replaces anything.
+
+### Go back to the old version
+
+When an app is replaced, Dropwell keeps the version before. If the new one doesn't work well,
+select the app, press Space and click **Switch to** followed by the old version's number. The
+two change places, so you can switch again. The app's settings stay as the newer version left
+them, which an older one can't always read.
+
+One old version is kept for each app, in the hidden folder `.previous` inside `Applications`.
+Switch off **Keep old versions** if you need the space; the old one then goes when the app is
+next updated. Apps that update themselves don't leave an old version behind.
 
 ## 5. Remove an app
 

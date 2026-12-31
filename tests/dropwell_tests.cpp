@@ -965,8 +965,8 @@ private slots:
         QCOMPARE(library.install(AppImage::read(make("2.0")), true), QString());
         QCOMPARE(library.entries().size(), 1);
         QCOMPARE(library.entries().first().version, QString("2.0"));
-        QCOMPARE(bytes(dir.filePath("data/Trash/files/Fox/my notes")), QByteArray("mine"));
-        QCOMPARE(QDir(library.folder()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot), QStringList{"Fox"});
+        QCOMPARE(bytes(dir.filePath("Applications/.previous/fox/app/my notes")), QByteArray("mine"));
+        QCOMPARE(QDir(library.folder()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList{"Fox"});
 
         // An entry that was tampered with can't send anything else to the trash.
         const QString path = dir.filePath("data/applications/dropwell-fox.desktop");
@@ -1202,6 +1202,73 @@ private slots:
         }
     }
 
+    void goesBackToTheOldVersion() {
+        QTemporaryDir dir;
+        const OwnData own(dir.filePath("data"));
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        QVERIFY(library.keepsOld());
+        const auto make = [&](const QByteArray &version, int icon) {
+            return pack(dir, "fox-" + version + ".tar.gz", {{"fox/fox", program()}, {"fox/lib/data", version}, {"fox/fox.png", png(icon)},
+                {"fox/application.ini", "[App]\nName=Fox\nRemotingName=fox\nVersion=" + version + "\n"}});
+        };
+        const QString data = dir.filePath("Applications/Fox/lib/data"), icon = dir.filePath("data/dropwell/icons/fox.png");
+        QCOMPARE(library.install(AppImage::read(make("1.0", 32)), true), QString());
+        QVERIFY(!library.previous("fox").there);
+        QVERIFY(!library.goBack("fox").isEmpty());
+        QCOMPARE(library.install(AppImage::read(make("2.0", 64)), true), QString());
+        QCOMPARE(library.previous("fox").version, QString("1.0"));
+        QVERIFY(library.previous("fox").size > 0);
+
+        // There and back again.
+        for (const char *version : {"1.0", "2.0", "1.0"}) {
+            QCOMPARE(library.goBack("fox"), QString());
+            QCOMPARE(library.entries().size(), 1);
+            QCOMPARE(library.entries().first().version, QString(version));
+            QVERIFY(library.entries().first().changed.isEmpty());
+            QCOMPARE(bytes(data), QByteArray(version));
+            QCOMPARE(QImage(icon).width(), QByteArray(version) == "1.0" ? 32 : 64);
+            QVERIFY(library.previous("fox").there);
+        }
+        // Only one is kept.
+        QCOMPARE(library.install(AppImage::read(make("3.0", 32)), true), QString());
+        QCOMPARE(library.previous("fox").version, QString("1.0"));
+
+        // An entry that was tampered with moves nothing.
+        const QString entry = dir.filePath("Applications/.previous/fox/entry");
+        const QByteArray whole = bytes(entry);
+        QVERIFY(write(entry, QByteArray(whole).replace(dir.filePath("Applications/Fox").toUtf8(), dir.filePath("elsewhere").toUtf8())));
+        QVERIFY(!library.goBack("fox").isEmpty());
+        QCOMPARE(bytes(data), QByteArray("3.0"));
+        QVERIFY(!QFileInfo::exists(dir.filePath("elsewhere")));
+        QVERIFY(write(entry, whole));
+
+        library.setKeepsOld(false);
+        QCOMPARE(library.install(AppImage::read(make("4.0", 32)), true), QString());
+        QVERIFY(!library.previous("fox").there);
+        QVERIFY(!QFileInfo::exists(dir.filePath("Applications/.previous")));
+        // 2.0 had to go for 3.0, and now 1.0 and 3.0 themselves.
+        QCOMPARE(bytes(dir.filePath("data/Trash/files/Fox/lib/data")), QByteArray("2.0"));
+        QCOMPARE(QDir(dir.filePath("data/Trash/files")).entryList({"Fox*"}, QDir::Dirs).size(), 3);
+        library.setKeepsOld(true);
+
+        // From one file to a folder, and back.
+        const QString single = appImage(dir, "Notes.AppImage", {}, {}, {}, {}, "1.0");
+        QCOMPARE(library.install(AppImage::read(single), true), QString());
+        const Library::Entry notes = library.entries().first();
+        const QByteArray before = bytes(notes.file);
+        AppImage changed = AppImage::read(make("5.0", 32));
+        changed.name = notes.name;
+        QCOMPARE(library.install(changed, true), QString());
+        QVERIFY(!QFileInfo::exists(notes.file));
+        QCOMPARE(library.goBack(notes.id), QString());
+        QVERIFY(bytes(notes.file) == before);
+        QVERIFY(QFileInfo(notes.file).isExecutable());
+        QCOMPARE(library.previous(notes.id).version, QString("5.0"));
+        QCOMPARE(library.remove(notes.id), QString());
+        QCOMPARE(library.remove("fox"), QString());
+        QCOMPARE(QDir(dir.filePath("Applications")).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot), QStringList());
+    }
+
     void opensLinksAndFiles() {
         QTemporaryDir dir;
         const OwnData own(dir.filePath("data"));
@@ -1286,7 +1353,7 @@ private slots:
             QCOMPARE(library.install(AppImage::read(path), true), QString());
             QCOMPARE(library.entries().size(), 1);
             QCOMPARE(library.entries().first().folder.isEmpty(), path == image);
-            QCOMPARE(QDir(library.folder()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot).size(), 1);
+            QCOMPARE(QDir(library.folder()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).size(), 1);
         }
     }
 
