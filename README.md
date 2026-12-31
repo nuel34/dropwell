@@ -39,7 +39,8 @@ It is installed for your user only. AppImages now open with Dropwell, and so do 
 `.tar.xz` and `.tar.bz2` archives, since many apps come in one. If you'd rather keep your
 own archive program for those, choose it again as the default in your desktop's settings;
 updating Dropwell won't change it back. `.zip` files keep opening as they did, since few of them hold an app for Linux; drop one on
-the window, or choose **Open With** and then Dropwell.
+the window, or choose **Open With** and then Dropwell. Only if no other program on your
+system opens them does Dropwell do so, and it can unpack them for you.
 
 To update, download the new version and run the same command again.
 
