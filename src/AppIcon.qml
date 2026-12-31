@@ -25,6 +25,7 @@ Item {
         Label {
             anchors.centerIn: parent
             text: root.name.charAt(0).toUpperCase()
+            textFormat: Text.PlainText
             color: theme.accentForeground
             font.pixelSize: Math.round(parent.width * 0.5)
             font.bold: true

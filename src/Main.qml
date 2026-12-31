@@ -32,8 +32,7 @@ ApplicationWindow {
         sequences: ["Return", "Enter"]
         enabled: !win.asking
         onActivated: {
-            if (backend.state === "done") backend.openInstalled();
-            else if (win.installing) install.install();
+            if (win.installing) install.goOn();
             else if (applications.chosen) backend.open(applications.chosen.id);
         }
     }
@@ -98,6 +97,7 @@ ApplicationWindow {
     }
     Connections {
         target: backend
+        function onPassedOn() { Qt.quit(); }
         function onChanged() {
             if (backend.state === "done" && backend.app.leftover && !askDownload.visible)
                 askDownload.open();

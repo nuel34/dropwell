@@ -820,7 +820,7 @@ private slots:
             {"hello-2.12/configure", "#!/bin/sh\n"}, {"hello-2.12/hello.c", "int"}} << int(AppImage::SourceCode) << "" << "" << "" << 0;
         QTest::newRow("unclear") << "things.tar.gz" << Files{{"things/one", elf}, {"things/two", elf}} << int(AppImage::Unclear)
                                  << "" << "" << "" << 0;
-        QTest::newRow("documents") << "photos.tar.gz" << Files{{"photos/a.png", png(9)}} << int(AppImage::Unclear) << "" << "" << "" << 0;
+        QTest::newRow("documents") << "photos.tar.gz" << Files{{"photos/a.png", png(9)}} << int(AppImage::NoProgram) << "" << "" << "" << 0;
         QTest::newRow("Arch package") << "a.pkg.tar.gz" << Files{{".PKGINFO", "x"}, {"usr/bin/a", elf}}
                                       << int(AppImage::SystemPackage) << "" << "" << "" << 0;
     }
@@ -897,6 +897,58 @@ private slots:
         QVERIFY(library.entries().isEmpty());
     }
 
+    void passesOnWhatIsNoApp() {
+        QTemporaryDir dir;
+        const OwnData own(dir.filePath("data"));
+        const QByteArray config = qgetenv("XDG_CONFIG_HOME");
+        const auto putBack = qScopeGuard([&] {
+            config.isNull() ? qunsetenv("XDG_CONFIG_HOME") : qputenv("XDG_CONFIG_HOME", config);
+        });
+        qputenv("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        const QString photos = pack(dir, "my photos.tar.gz", {{"my photos/a.png", png(9)}, {"my photos/b.png", png(9)}});
+
+        // Unpacked beside it, under a name that is free, and without a folder
+        // in a folder.
+        QVERIFY(QDir().mkpath(dir.filePath("my photos")));
+        const QString folder = handover::unpackBeside(photos);
+        QCOMPARE(folder, dir.filePath("my photos 2"));
+        QVERIFY(QFileInfo::exists(folder + "/a.png"));
+        QVERIFY(QDir(dir.filePath("my photos")).removeRecursively());
+        QCOMPARE(handover::unpackBeside(photos), dir.filePath("my photos"));
+        QVERIFY(QFileInfo::exists(dir.filePath("my photos/a.png")));
+        QVERIFY(QFileInfo::exists(photos));
+
+        // With another program: the one that was the default comes first.
+        QVERIFY(QDir().mkpath(dir.filePath("data/applications")));
+        QVERIFY(write(dir.filePath("data/applications/mimeinfo.cache"),
+                      "[MIME Cache]\napplication/x-compressed-tar=dropwell.desktop;other.desktop;\n"));
+        QVERIFY(write(dir.filePath("open"), "#!/bin/sh\nprintf '%s|' \"$@\" > '" + dir.filePath("opened").toUtf8() + "'\n"));
+        QFile::setPermissions(dir.filePath("open"), QFile::ReadOwner | QFile::ExeOwner);
+        QVERIFY(write(dir.filePath("data/applications/other.desktop"), "[Desktop Entry]\nName=Other\nExec=/bin/false %U\n"));
+        QCOMPARE(handover::programFor(photos).name, QString("Other"));
+        QVERIFY(write(dir.filePath("data/applications/boxes.desktop"), "[Desktop Entry]\nName=Boxes\nExec=\""
+                          + dir.filePath("open").toUtf8() + "\" --new %U %i\n[Desktop Action x]\nExec=no\n"));
+        QVERIFY(QDir().mkpath(dir.filePath("config/dropwell")));
+        QVERIFY(write(dir.filePath("config/dropwell/previous-apps"), "application/x-compressed-tar=boxes.desktop\n"));
+
+        Backend backend(library);
+        backend.read(QUrl::fromLocalFile(photos));
+        QTRY_COMPARE(backend.state(), QString("failed"));
+        QVERIFY(backend.otherArchive());
+        QCOMPARE(backend.error(), QString("There is no app in this archive."));
+        QCOMPARE(backend.otherProgram(), QString("Boxes"));
+        QSignalSpy passed(&backend, &Backend::passedOn);
+        backend.passOn();
+        QCOMPARE(passed.count(), 1);
+        QTRY_COMPARE(bytes(dir.filePath("opened")), "--new|" + photos.toUtf8() + '|');
+
+        // What isn't an archive has nowhere to go.
+        backend.read(QUrl::fromLocalFile(dir.filePath("open")));
+        QTRY_COMPARE(backend.state(), QString("failed"));
+        QVERIFY(!backend.otherArchive());
+    }
+
     void showsAnAppOnlyOnce() {
         QTemporaryDir dir;
         const OwnData own(dir.filePath("data"));
@@ -970,7 +1022,7 @@ private slots:
         QVERIFY(QFile::remove(inside + "/a/a") && QFile::remove(inside + "/a/b"));
         QVERIFY(QFile::link("/bin/sh", inside + "/a/a"));
         QCOMPARE(QProcess::execute("tar", {"-czf", dir.filePath("link.tar.gz"), "-C", inside, "a"}), 0);
-        QCOMPARE(AppImage::read(dir.filePath("link.tar.gz")).problem, AppImage::Unclear);
+        QCOMPARE(AppImage::read(dir.filePath("link.tar.gz")).problem, AppImage::NoProgram);
     }
 
     void installsRealArchives() {

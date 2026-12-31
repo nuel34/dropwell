@@ -139,7 +139,7 @@ void workOut(AppImage &app, QList<File> files, const QString &folder, const QStr
         else if (candidates.size() == 1)
             app.program = candidates.first();
         else
-            app.problem = AppImage::Unclear;
+            app.problem = candidates.isEmpty() ? AppImage::NoProgram : AppImage::Unclear;
         if (app.program.isEmpty())
             return;
         app.name = fromFolder.isEmpty() ? app.name : fromFolder;

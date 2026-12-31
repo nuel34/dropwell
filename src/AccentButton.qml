@@ -11,6 +11,7 @@ Button {
     // can't be read on every accent.
     contentItem: Label {
         text: control.text
+        textFormat: Text.PlainText
         font: control.font
         color: theme.accentForeground
         horizontalAlignment: Text.AlignHCenter

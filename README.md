@@ -35,7 +35,10 @@ In the folder you downloaded Dropwell to, run:
 
     ./install.sh
 
-It is installed for your user only. AppImages now open with Dropwell. To update, download
+It is installed for your user only. AppImages now open with Dropwell, and so do `.tar.gz`,
+`.tar.xz` and `.tar.bz2` archives, since many apps come in one. If you'd rather keep your
+own archive program for those, choose it again as the default in your desktop's settings;
+updating Dropwell won't change it back. To update, download
 the new version and run the same command again.
 
 ## 3. Install an app
@@ -51,8 +54,12 @@ Nobody checks AppImages for you, so only install those from a maker you trust.
 
 ### Apps in an archive
 
-Drop the archive on the Dropwell window; the rest is the same. A few things differ:
+Open the archive, or drop it on the Dropwell window; the rest is the same. In the Folio file
+manager, right-click it and choose **Install with Dropwell**, since Folio unpacks archives
+itself when you open them. A few things differ:
 
+- An archive with something else in it, such as documents, isn't installed. Dropwell offers
+  to open it with your archive program, or to unpack it beside the file if you have none.
 - An archive doesn't have to say what the app is called or how it looks, so Dropwell works
   that out. When it can't tell which file starts the app, it says so and changes nothing.
 - Dropwell can't look for newer versions of these apps. Many update themselves; for the
@@ -120,7 +127,7 @@ own settings and your documents are kept.
 
     ./install.sh --remove
 
-The apps you installed with it stay in `~/Applications` and keep working.
+Archives open again with the program you used before. The apps you installed with it stay in `~/Applications` and keep working.
 
 ## License
 

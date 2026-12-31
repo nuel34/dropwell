@@ -7,6 +7,7 @@
 #include <QLibrary>
 #include <QLocale>
 #include <QPointer>
+#include <QProcess>
 #include <QThreadPool>
 
 #include <memory>
@@ -27,8 +28,9 @@ void Backend::set(const QString &state, const QString &error) {
 }
 
 void Backend::read(const QUrl &file) {
-    if (m_state == "installing")
+    if (m_state == "installing" || m_state == "unpacking")
         return;
+    m_other.clear();
     const QString path = file.isLocalFile() ? file.toLocalFile() : file.toString();
     const int turn = ++m_turn;
     m_shown.clear();
@@ -38,6 +40,10 @@ void Backend::read(const QUrl &file) {
         QMetaObject::invokeMethod(qApp, [self, app, turn] {
             if (!self || self->m_turn != turn)
                 return;
+            if (app.problem != AppImage::None && app.folder) {
+                self->m_other = app.path;
+                self->m_program = handover::programFor(app.path);
+            }
             switch (app.problem) {
             case AppImage::NotFound:
                 return self->set("failed", tr("The file could not be opened."));
@@ -47,6 +53,8 @@ void Backend::read(const QUrl &file) {
                 return self->set("failed", tr("This holds the source code of a program, not one that is ready to use."));
             case AppImage::SystemPackage:
                 return self->set("failed", tr("This is a package for a system's own package manager. Install it with that."));
+            case AppImage::NoProgram:
+                return self->set("failed", tr("There is no app in this archive."));
             case AppImage::Unclear:
                 return self->set("failed", tr("It isn't clear which of the files in this archive starts the app."));
             case AppImage::Unreadable:
@@ -102,12 +110,37 @@ void Backend::answerDownload(bool trash) {
     set("done", trash && !QFile::moveToTrash(m_app.path) ? tr("The download could not be moved to the trash.") : QString());
 }
 
+void Backend::passOn() {
+    if (!otherArchive())
+        return;
+    if (!m_program.entry.isEmpty()) {
+        if (handover::openWith(m_program, m_other))
+            emit passedOn();
+        else
+            set("failed", tr("The other program did not start."));
+        return;
+    }
+    set("unpacking");
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QThreadPool::globalInstance()->start([self = QPointer(this), path = m_other, locker] {
+        const QString folder = handover::unpackBeside(path);
+        QMetaObject::invokeMethod(qApp, [self, folder, locker] {
+            if (!self)
+                return;
+            if (folder.isEmpty())
+                return self->set("failed", tr("The archive could not be unpacked."));
+            QProcess::startDetached("xdg-open", {folder});
+            emit self->passedOn();
+        });
+    });
+}
+
 void Backend::openInstalled() {
     open(Library::idFor(m_app.name));
 }
 
 void Backend::showApplications() {
-    if (m_state == "installing")
+    if (m_state == "installing" || m_state == "unpacking")
         return;
     ++m_turn;
     m_shown.clear();
