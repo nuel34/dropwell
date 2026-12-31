@@ -51,6 +51,7 @@ int main(int argc, char *argv[]) {
     }
 
     Updates updates;
+    updates.setOwnVersion(DROPWELL_VERSION);
     QObject::connect(&backend, &Backend::removing, &updates, &Updates::forget);
     QObject::connect(&updates, &Updates::installed, &backend, &Backend::refresh);
 

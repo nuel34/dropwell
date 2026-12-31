@@ -29,7 +29,6 @@ Item {
         id: updatesSwitch
         objectName: "updatesSwitch"
         anchors { verticalCenter: heading.verticalCenter; right: parent.right; rightMargin: 24 }
-        visible: backend.apps.length > 0
         focusPolicy: Qt.NoFocus
         text: qsTr("Look for updates")
         checked: updates.enabled
@@ -50,7 +49,7 @@ Item {
     GridView {
         id: grid
         objectName: "grid"
-        anchors { top: heading.bottom; topMargin: 16; bottom: note.top; left: parent.left; right: parent.right; leftMargin: 24; rightMargin: 24 }
+        anchors { top: heading.bottom; topMargin: 16; bottom: newDropwell.top; left: parent.left; right: parent.right; leftMargin: 24; rightMargin: 24 }
         cellWidth: Math.floor(width / Math.max(1, Math.floor(width / 132)))
         cellHeight: 132
         clip: !lifted
@@ -136,6 +135,34 @@ Item {
                 visible: updates.progress[cell.modelData.id] !== undefined
                 value: updates.progress[cell.modelData.id] || 0
             }
+        }
+    }
+
+    // Dropwell itself is updated by hand, from the page with its packages.
+    Item {
+        id: newDropwell
+        objectName: "newDropwell"
+        anchors { bottom: note.top; left: parent.left; leftMargin: 32; right: bin.left; rightMargin: 16 }
+        visible: updates.newDropwell !== ""
+        height: visible ? 40 : 0
+        Label {
+            id: newDropwellText
+            anchors { left: parent.left; verticalCenter: parent.verticalCenter }
+            width: Math.min(implicitWidth, parent.width - getDropwell.width - 8)
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+            text: qsTr("Dropwell %1 is available.").arg(updates.newDropwell)
+        }
+        Button {
+            id: getDropwell
+            objectName: "getDropwell"
+            anchors { left: newDropwellText.right; leftMargin: 8; verticalCenter: parent.verticalCenter }
+            flat: true
+            focusPolicy: Qt.NoFocus
+            Material.roundedScale: theme.radius
+            Material.foreground: theme.accent
+            text: qsTr("Download page")
+            onClicked: Qt.openUrlExternally("https://github.com/nuel34/dropwell/releases/latest")
         }
     }
 
