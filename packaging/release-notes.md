@@ -6,9 +6,12 @@ password. The [manual](https://github.com/nuel34/dropwell#readme) tells how it w
 
 ## New in this version
 
-- Dropwell tells you when a newer version of itself is out, with a button to the download page.
-  Dropwell 0.1.0 can't do that yet, so this one update is still up to you.
-- **Look for updates** covers this too, and can now be switched off before you have any apps.
+- When GitHub gives no proper answer about a newer Dropwell, Dropwell asks again the next time you
+  open it, and not only a day later.
+- Press **D** to open the download page when a newer Dropwell is out.
+- Switching off **Look for updates** also ends a look that is under way.
+
+Dropwell 0.1.0 doesn't tell about new versions yet. From 0.2.0 on, it does.
 
 To update, install the new file as below. Your apps stay as they are.
 
