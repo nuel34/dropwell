@@ -280,7 +280,7 @@ QString Library::install(const AppImage &app, bool oldFuseHere) const {
 bool Library::readAgain(const QString &id, const QString &unsquashfs) const {
     const auto old = readEntry(entryPath(id));
     const QString folder = old.value(folderKey);
-    AppImage app = folder.isEmpty() ? AppImage::read(old.value(marker), unsquashfs) : archive::readFolder(folder);
+    AppImage app = folder.isEmpty() ? AppImage::read(old.value(marker), unsquashfs) : archive::readFolder(folder, old.value(marker).mid(folder.size() + 1));
     // The app may be in the middle of writing it.
     if (app.problem != AppImage::None || !app.described)
         return false;

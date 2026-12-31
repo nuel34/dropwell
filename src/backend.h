@@ -16,10 +16,12 @@
 // already are.
 class Backend : public QObject {
     Q_OBJECT
-    // "" (no app), "reading", "ready", "installing", "done", "failed" or "unpacking"
+    // "" (no app), "reading", "ready", "installing", "done", "failed", "unpacking" or "choosing"
     Q_PROPERTY(QString state READ state NOTIFY changed)
     Q_PROPERTY(QVariantMap app READ app NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
+    // The programs to choose from, when it isn't clear which one is the app.
+    Q_PROPERTY(QStringList choices READ choices NOTIFY changed)
     // An archive without an app in it, which another program can still open.
     Q_PROPERTY(bool otherArchive READ otherArchive NOTIFY changed)
     Q_PROPERTY(QString otherProgram READ otherProgram NOTIFY changed)
@@ -32,11 +34,13 @@ public:
     QString state() const { return m_state; }
     QVariantMap app() const { return m_shown; }
     QString error() const { return m_error; }
-    bool otherArchive() const { return m_state == "failed" && !m_other.isEmpty(); }
+    bool otherArchive() const { return (m_state == "failed" || m_state == "choosing") && !m_other.isEmpty(); }
+    QStringList choices() const { return m_choices; }
     QString otherProgram() const { return m_program.name; }
     QVariantList apps() const { return m_apps; }
 
     Q_INVOKABLE void read(const QUrl &file);
+    Q_INVOKABLE void choose(int choice);
     Q_INVOKABLE void install();
     // What becomes of the downloaded file, once the app is installed.
     Q_INVOKABLE void answerDownload(bool trash);
@@ -55,6 +59,7 @@ signals:
     void removing(const QString &id);
 
 private:
+    void readFile(const QString &path, const QString &program = {});
     void set(const QString &state, const QString &error = {});
 
     Library m_library;
@@ -64,6 +69,7 @@ private:
     QTemporaryDir m_folder; // for the icon of an app that isn't installed yet
     AppImage m_app;
     QString m_other;
+    QStringList m_choices;
     handover::Program m_program;
     QVariantMap m_shown;
     QString m_state;

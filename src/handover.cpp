@@ -83,8 +83,7 @@ bool openWith(const Program &program, const QString &path) {
 
 QString unpackBeside(const QString &path, const QString &tar) {
     const QFileInfo info(path);
-    static const QRegularExpression ending("\\.(tar\\.\\w+|t[gxb]z|txz|tzst)$");
-    const QString name = info.fileName().remove(ending);
+    const QString name = archive::nameOf(path);
     QString folder = info.path() + '/' + name;
     for (int i = 2; QFileInfo::exists(folder); ++i)
         folder = info.path() + '/' + name + ' ' + QString::number(i);

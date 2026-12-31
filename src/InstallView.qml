@@ -11,11 +11,16 @@ Item {
     readonly property bool hasApp: backend.app.name !== undefined
     readonly property bool done: backend.state === "done"
 
+    readonly property bool choosing: backend.state === "choosing"
     readonly property bool busy: ["installing", "reading", "unpacking"].includes(backend.state)
+
+    readonly property string otherText: backend.otherProgram ? qsTr("Open with %1").arg(backend.otherProgram) : qsTr("Unpack it here")
 
     // What the main button does, and Enter.
     function goOn() {
-        if (backend.otherArchive)
+        if (root.choosing)
+            backend.choose(choiceList.currentIndex);
+        else if (backend.otherArchive)
             backend.passOn();
         else if (root.done)
             backend.openInstalled();
@@ -55,7 +60,7 @@ Item {
         elide: Text.ElideRight
         font.pixelSize: 20
         text: !root.hasApp ? (backend.state === "reading" ? qsTr("Looking at the app…")
-                            : backend.state === "unpacking" ? qsTr("Unpacking…") : qsTr("This can't be installed"))
+                            : backend.state === "unpacking" ? qsTr("Unpacking…") : root.choosing ? qsTr("Which of these starts the app?") : qsTr("This can't be installed"))
             : root.done ? qsTr("%1 is in Applications").arg(backend.app.name)
             : backend.state === "installing" ? qsTr("Installing %1…").arg(backend.app.name)
             : backend.app.installed ? qsTr("Drag %1 into Applications to replace the one you have").arg(backend.app.name)
@@ -151,6 +156,14 @@ Item {
         }
     }
 
+    ChoiceList {
+        id: choiceList
+        objectName: "choices"
+        visible: root.choosing
+        anchors { top: heading.bottom; topMargin: 20; bottom: footer.top; bottomMargin: 16; horizontalCenter: parent.horizontalCenter }
+        width: 380
+    }
+
     ColumnLayout {
         id: footer
         anchors { bottom: parent.bottom; bottomMargin: 28; left: parent.left; right: parent.right; leftMargin: 32; rightMargin: 32 }
@@ -165,6 +178,8 @@ Item {
             opacity: backend.error ? 1 : 0.65
             color: backend.error && theme.colors.red ? theme.colors.red : theme.foreground
             text: backend.error ? backend.error
+                : root.choosing ? qsTr("The archive doesn't say. It is often the one named like the app.")
+                : root.done && backend.app.missing ? qsTr("It may not start, because this system doesn't have %1.").arg(backend.app.missing)
                 : root.done ? qsTr("You can find it in your launcher.")
                 : !root.hasApp ? ""
                 : backend.app.toolMissing ? qsTr("Its real name and picture can't be shown until squashfs-tools is installed.")
@@ -184,10 +199,19 @@ Item {
                 text: qsTr("Applications")
                 onClicked: backend.showApplications()
             }
+            Button {
+                objectName: "otherButton"
+                flat: true
+                focusPolicy: Qt.NoFocus
+                Material.roundedScale: theme.radius
+                visible: root.choosing
+                text: root.otherText
+                onClicked: backend.passOn()
+            }
             AccentButton {
                 objectName: "mainButton"
-                visible: root.ready || root.done || backend.otherArchive
-                text: backend.otherArchive ? (backend.otherProgram ? qsTr("Open with %1").arg(backend.otherProgram) : qsTr("Unpack it here"))
+                visible: root.ready || root.done || root.choosing || backend.otherArchive
+                text: root.choosing ? qsTr("Choose") : backend.otherArchive ? root.otherText
                     : root.done ? qsTr("Open") : backend.app.installed ? qsTr("Replace") : qsTr("Install")
                 onClicked: root.goOn()
             }

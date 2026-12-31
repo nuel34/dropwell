@@ -19,13 +19,13 @@ jobs:
         include:
           - name: Arch
             image: archlinux:latest
-            install: pacman -Syu --noconfirm --needed base-devel cmake qt6-base qt6-declarative qt6-svg squashfs-tools desktop-file-utils ttf-dejavu curl tar xz gzip
+            install: pacman -Syu --noconfirm --needed base-devel cmake qt6-base qt6-declarative qt6-svg squashfs-tools desktop-file-utils ttf-dejavu curl tar xz gzip unzip
           - name: Fedora
             image: fedora:latest
-            install: dnf install -y gcc-c++ cmake qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg squashfs-tools desktop-file-utils dejavu-sans-fonts curl util-linux tar xz gzip
+            install: dnf install -y gcc-c++ cmake qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg squashfs-tools desktop-file-utils dejavu-sans-fonts curl util-linux tar xz gzip unzip
           - name: Debian
             image: debian:stable
-            install: apt-get update && apt-get install -y g++ cmake qt6-base-dev qt6-declarative-dev qt6-svg-plugins qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-shapes qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtqml-workerscript squashfs-tools desktop-file-utils fonts-dejavu-core curl tar xz-utils
+            install: apt-get update && apt-get install -y g++ cmake qt6-base-dev qt6-declarative-dev qt6-svg-plugins qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-shapes qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtqml-workerscript squashfs-tools desktop-file-utils fonts-dejavu-core curl tar xz-utils unzip
     defaults:
       run:
         shell: bash

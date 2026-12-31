@@ -2,6 +2,7 @@
     <qresource prefix="/">
         <file alias="AccentButton.qml">AccentButton.qml</file>
         <file alias="AppIcon.qml">AppIcon.qml</file>
+        <file alias="ChoiceList.qml">ChoiceList.qml</file>
         <file alias="ApplicationsView.qml">ApplicationsView.qml</file>
         <file alias="FolderIcon.qml">FolderIcon.qml</file>
         <file alias="InfoPanel.qml">InfoPanel.qml</file>

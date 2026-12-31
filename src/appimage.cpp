@@ -211,7 +211,7 @@ QString AppImage::updateAddress(const QString &path) {
     return {};
 }
 
-AppImage AppImage::read(const QString &path, const QString &unsquashfs) {
+AppImage AppImage::read(const QString &path, const QString &unsquashfs, const QString &chosen) {
     AppImage app;
     const QFileInfo info(path);
     app.path = info.absoluteFilePath();
@@ -226,7 +226,7 @@ AppImage AppImage::read(const QString &path, const QString &unsquashfs) {
     }
     const QByteArray first = file.peek(16);
     if (archive::isArchive(first)) {
-        AppImage found = archive::read(path);
+        AppImage found = archive::read(path, chosen);
         found.origin = app.origin;
         return found;
     }

@@ -1,5 +1,7 @@
 #include "backend.h"
 
+#include "needs.h"
+
 #include <QCoreApplication>
 #include <QEventLoopLocker>
 #include <QFile>
@@ -30,13 +32,22 @@ void Backend::set(const QString &state, const QString &error) {
 void Backend::read(const QUrl &file) {
     if (m_state == "installing" || m_state == "unpacking")
         return;
+    readFile(file.isLocalFile() ? file.toLocalFile() : file.toString());
+}
+
+void Backend::choose(int choice) {
+    if (m_state == "choosing" && choice >= 0 && choice < m_choices.size())
+        readFile(QString(m_other), QString(m_choices.at(choice)));
+}
+
+void Backend::readFile(const QString &path, const QString &program) {
     m_other.clear();
-    const QString path = file.isLocalFile() ? file.toLocalFile() : file.toString();
+    m_choices.clear();
     const int turn = ++m_turn;
     m_shown.clear();
     set("reading");
-    QThreadPool::globalInstance()->start([self = QPointer(this), path, turn, tool = m_unsquashfs] {
-        const AppImage app = AppImage::read(path, tool);
+    QThreadPool::globalInstance()->start([self = QPointer(this), path, program, turn, tool = m_unsquashfs] {
+        const AppImage app = AppImage::read(path, tool, program);
         QMetaObject::invokeMethod(qApp, [self, app, turn] {
             if (!self || self->m_turn != turn)
                 return;
@@ -56,7 +67,10 @@ void Backend::read(const QUrl &file) {
             case AppImage::NoProgram:
                 return self->set("failed", tr("There is no app in this archive."));
             case AppImage::Unclear:
-                return self->set("failed", tr("It isn't clear which of the files in this archive starts the app."));
+                self->m_choices = app.choices;
+                return self->set("choosing");
+            case AppImage::NoUnzip:
+                return self->set("failed", tr("Install \"unzip\" with your package manager to open .zip files."));
             case AppImage::Unreadable:
                 return self->set("failed", tr("This archive can't be read. It may not have been downloaded completely."));
             case AppImage::OtherProcessor:
@@ -90,12 +104,18 @@ void Backend::install() {
     QThreadPool::globalInstance()->start([self = QPointer(this), app = m_app, library = m_library, locker] {
         QLibrary fuse("fuse", 2);
         const QString error = library.install(app, fuse.load());
-        QMetaObject::invokeMethod(qApp, [self, error, locker] {
+        QStringList missing;
+        if (error.isEmpty() && app.folder)
+            for (const Library::Entry &entry : library.entries())
+                if (entry.id == Library::idFor(app.name))
+                    missing = needs::missing(entry.file, entry.folder);
+        QMetaObject::invokeMethod(qApp, [self, error, missing, locker] {
             if (!self)
                 return;
             self->refresh();
             const QFileInfo download(self->m_app.path);
             const QFileInfo folder(self->m_library.folder());
+            self->m_shown["missing"] = missing.mid(0, 3).join(", ");
             self->m_shown["leftover"] = error.isEmpty() && download.exists()
                 && download.canonicalPath() != folder.canonicalFilePath();
             self->set(error.isEmpty() ? "done" : "failed", error);
