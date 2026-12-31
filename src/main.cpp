@@ -16,10 +16,17 @@
 #include "translator.h"
 #include "updates.h"
 
+#include <cstdio>
+
 int main(int argc, char *argv[]) {
+    // Answered without a display.
+    if (argc == 2 && qstrcmp(argv[1], "--version") == 0) {
+        std::puts("dropwell " DROPWELL_VERSION);
+        return 0;
+    }
     QGuiApplication app(argc, argv);
     app.setApplicationName("dropwell");
-    app.setApplicationVersion("0.1.0");
+    app.setApplicationVersion(DROPWELL_VERSION);
 
     // Matches the window to dropwell.desktop, so the compositor (Wayland app_id)
     // and the launcher pick up the installed icon. The compiled-in copy covers
