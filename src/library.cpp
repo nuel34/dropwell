@@ -504,8 +504,10 @@ QString Library::twinOf(const QString &name, const QString &file) const {
             || values.value("Hidden") == "true")
             continue;
         const auto word = first.match(values.value("Exec"));
-        if (QFileInfo(word.captured(1) + word.captured(2)).canonicalFilePath() == program)
-            return info.filePath();
+        // It may start the app through a script, and name the app as TryExec.
+        for (const QString &start : {QString(word.captured(1) + word.captured(2)), values.value("TryExec")})
+            if (!start.isEmpty() && QFileInfo(start).canonicalFilePath() == program)
+                return info.filePath();
     }
     return {};
 }
