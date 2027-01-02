@@ -59,8 +59,9 @@ The app is now in your launcher. Dropwell asks whether to move the file you down
 the trash, since you no longer need it.
 
 Nobody checks AppImages for you, so only install those from a maker you trust. When you
-replace an app with one from another website, Dropwell warns you. It can't tell two projects
-on the same website, such as GitHub, apart.
+replace an app with one from another website or another maker on GitHub, GitLab, Codeberg or
+SourceForge, Dropwell warns you. It also warns when it can't tell who the maker is, as with a
+link to a shared drive.
 
 ### Install several at once
 
@@ -116,7 +117,8 @@ it and open it again to use the new version.
 - An app you installed with an older Dropwell may have to be installed once more before
   updates from GitHub are found.
 - An update comes from the place the app came from, over a secure connection, and is checked
-  for damage before it replaces anything.
+  for damage before it replaces anything. Hardly any maker signs these apps, so Dropwell can't
+  notice when somebody has broken into the maker's own account.
 
 ### Go back to the old version
 

@@ -701,7 +701,7 @@ void Updates::put(const QString &id, const QString &file, const Offer &offer) {
         } else {
             // It takes the old one's place whatever it calls itself now.
             app.name = name;
-            app.origin = offer.url.host();
+            app.origin = AppImage::originOf(offer.url.toString());
             app.source = source;
             app.sum = offer.sha256;
             if (app.version.isEmpty())

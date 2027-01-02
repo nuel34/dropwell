@@ -185,7 +185,9 @@ Item {
                 : root.done ? qsTr("You can find it in your launcher.")
                 : !root.hasApp ? ""
                 : backend.app.toolMissing ? qsTr("Its real name and picture can't be shown until squashfs-tools is installed.")
-                : root.warned ? (backend.app.origin
+                : root.warned ? (backend.app.origin && backend.app.origin === backend.app.otherOrigin
+                    ? qsTr("Careful: anyone can put files on %1, and this may be from another maker than the one you have. Replace it only if you know why.").arg(backend.app.origin)
+                    : backend.app.origin
                     ? qsTr("Careful: this is from %1, but the one you have came from %2. Replace it only if you know why.").arg(backend.app.origin).arg(backend.app.otherOrigin)
                     : qsTr("Careful: it is not known where this is from. The one you have came from %1.").arg(backend.app.otherOrigin))
                 : (backend.app.origin ? qsTr("Downloaded from %1, %2.").arg(backend.app.origin).arg(backend.app.size)

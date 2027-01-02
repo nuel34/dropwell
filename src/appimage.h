@@ -27,7 +27,7 @@ struct AppImage {
     QByteArray icon;
     QString iconName;   // what the app calls its picture
     QString iconSuffix; // "png" or "svg"
-    QString origin;     // the site it was downloaded from, if the browser wrote it down
+    QString origin;     // where it was downloaded from, if the browser wrote it down: see originOf
     QString source;     // the project on GitHub it is a file of: "repos/maker/app|file"
     QByteArray sum;     // SHA-256 of the download, where that tells versions apart
     bool described = false; // false when only the file's name could be used
@@ -37,6 +37,9 @@ struct AppImage {
     // Where its maker says newer versions are, or nothing.
     static QString updateAddress(const QString &path);
     static QString sourceOf(const QString &url, const QString &fileName);
+    // The site, and on one that many makers share also whose page it was:
+    // "example.com", "github.com/maker" or "github.com, project 5788".
+    static QString originOf(const QString &url);
     // Any kind of file: what it is shows in the problem. `program` is the one
     // that was chosen, for an archive that left it unclear.
     static AppImage read(const QString &path, const QString &unsquashfs = "unsquashfs", const QString &program = {});

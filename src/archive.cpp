@@ -2,8 +2,10 @@
 
 #include "parts.h"
 
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -24,6 +26,8 @@ namespace {
 constexpr int mostFiles = 500'000;
 constexpr int mostChoices = 30;
 constexpr int mostPictures = 100;
+constexpr int longestLine = 64 * 1024;
+constexpr int longestWait = 180'000;
 
 struct File {
     QString path; // inside the app's folder
@@ -64,8 +68,10 @@ bool isHelper(const QString &name) {
     return helper.match(name).hasMatch();
 }
 
-QProcess *startTar(const QString &tar, const QStringList &arguments, QObject *parent) {
+QProcess *startTar(const QString &tar, const QStringList &arguments, QObject *parent, bool onlyParts = false) {
     auto *process = new QProcess(parent);
+    if (onlyParts)
+        parts::limitFiles(process);
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
     environment.insert("LC_ALL", "C.UTF-8");
     environment.remove("TAR_OPTIONS");
@@ -274,44 +280,36 @@ AppImage read(const QString &path, const QString &chosen, const QString &tar, co
     // A zip has its list at the end, so there the files can wait for it.
     auto *some = zip ? nullptr : startTar(tar, QStringList{"-xf", app.path, "-C", folder.path(), "--no-same-owner", "--no-same-permissions",
                                            "--wildcards", "--wildcards-match-slash"} + textPatterns + iconPatterns
-                               + QStringList{"--no-wildcards-match-slash"} + topPatterns, &processes);
+                               + QStringList{"--no-wildcards-match-slash"} + topPatterns, &processes, true);
     if (!list->waitForStarted(3000)) {
         app.problem = zip ? AppImage::NoUnzip : AppImage::Unreadable;
         return app;
     }
-    const bool finished = list->waitForFinished(180'000);
-    if (some)
-        some->waitForFinished(180'000); // fails when a pattern fits nothing
-    if (!finished || list->exitCode() != 0) {
-        app.problem = AppImage::Unreadable;
-        return app;
-    }
-
     static const QRegularExpression zipLine("^([-dl])(\\S+)\\s+\\S+\\s+\\S+\\s+(\\d+)\\s+\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s(.*)$");
-    static const QRegularExpression line("^([-dlhbcps])(\\S{9})\\S*\\s+\\S+\\s+(\\d+)\\s+\\S+\\s+\\S+\\s(?:\\./)?(.*)$");
+    static const QRegularExpression tarLine("^([-dlhbcps])(\\S{9})\\S*\\s+\\S+\\s+(\\d+)\\s+\\S+\\s+\\S+\\s(?:\\./)?(.*)$");
     QList<File> files;
     QSet<QString> tops;
     QStringList pictures;
     app.size = 0;
-    while (list->canReadLine()) {
-        QString text = QString::fromUtf8(list->readLine());
+    const auto take = [&](const QByteArray &line) {
+        QString text = QString::fromUtf8(line);
         text.chop(1);
-        const auto match = (zip ? zipLine : line).match(text);
+        const auto match = (zip ? zipLine : tarLine).match(text);
         if (!match.hasMatch() || match.captured(4).isEmpty())
-            continue;
+            return;
         if (files.size() >= mostFiles) {
             app.problem = AppImage::Unreadable;
-            return app;
+            return;
         }
         const QString name = match.captured(4);
         // A system package, which is laid out for the root of the disk.
         if (name == ".PKGINFO") {
             app.problem = AppImage::SystemPackage;
-            return app;
+            return;
         }
         tops << name.section('/', 0, 0) + (name.contains('/') || match.captured(1) == "d" ? "/" : "");
         if (match.captured(1) != "-")
-            continue;
+            return;
         const qint64 size = match.captured(3).toLongLong();
         app.size += size;
         if (zip && name.count('/') < 2 && (name.endsWith(".png") || name.endsWith(".svg")) && pictures.size() < mostPictures
@@ -321,13 +319,38 @@ AppImage read(const QString &path, const QString &chosen, const QString &tar, co
         }
         static const QRegularExpression library("\\.so(\\.[0-9]+)*$|\\.node$");
         files << File{name, size, match.captured(2).contains('x') && !library.match(name).hasMatch()};
-    }
+    };
 
+    // Taken in as it comes, since the list alone can be larger than the memory.
+    const QDeadlineTimer deadline(longestWait);
+    QElapsedTimer looked;
+    looked.start();
+    for (bool running = true; running;) {
+        list->waitForReadyRead(50);
+        running = list->state() != QProcess::NotRunning;
+        while (app.problem == AppImage::None && list->canReadLine())
+            take(list->readLine());
+        if (list->bytesAvailable() > longestLine || (running && deadline.hasExpired()))
+            app.problem = AppImage::Unreadable;
+        if (app.problem != AppImage::None)
+            return app;
+        if (some && looked.elapsed() >= 50) {
+            if (parts::holdTooMuch(folder.path()))
+                some->kill();
+            looked.restart();
+        }
+    }
+    if (list->exitStatus() != QProcess::NormalExit || list->exitCode() != 0) {
+        app.problem = AppImage::Unreadable;
+        return app;
+    }
+    if (some)
+        parts::waitFor(some, folder.path(), deadline); // fails when a pattern fits nothing
     if (zip) {
         // The empty password keeps it from asking for one.
         auto *files = startTar(unzip, QStringList{"-q", "-o", "-P", "", app.path} + textPatterns + iconPatterns + pictures
-                                          + QStringList{"-d", folder.path()}, &processes);
-        files->waitForFinished(180'000);
+                                          + QStringList{"-d", folder.path()}, &processes, true);
+        parts::waitFor(files, folder.path(), deadline);
     }
 
     QString root;
