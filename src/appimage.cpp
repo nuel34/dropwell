@@ -3,7 +3,9 @@
 #include "archive.h"
 #include "parts.h"
 
+#include <QDeadlineTimer>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
@@ -12,6 +14,8 @@
 #include <QUrl>
 #include <QUrlQuery>
 #include <QtEndian>
+
+#include <csignal>
 
 #include <sys/resource.h>
 #include <sys/xattr.h>
@@ -48,21 +52,14 @@ Program readProgram(QFile &file) {
 
 bool unpack(const QString &tool, const QString &file, qint64 offset, const QString &folder, const QStringList &names) {
     QProcess process;
-    // A file made to fill the disk stops here instead.
-    process.setChildProcessModifier([] {
-        const rlimit limit{64 * 1024 * 1024, 64 * 1024 * 1024};
-        setrlimit(RLIMIT_FSIZE, &limit);
-    });
+    limitFiles(&process);
     process.setStandardOutputFile(QProcess::nullDevice());
     process.setStandardErrorFile(QProcess::nullDevice());
     process.start(tool, QStringList{"-no-progress", "-no-xattrs", "-force", "-offset", QString::number(offset),
                                     "-dest", folder, file} + names);
     if (!process.waitForStarted(3000))
         return false;
-    if (!process.waitForFinished(15000)) {
-        process.kill();
-        process.waitForFinished(1000);
-    }
+    waitFor(&process, folder, QDeadlineTimer(15000));
     return true;
 }
 
@@ -100,6 +97,37 @@ QByteArray contents(const QString &folder, const QString &path, qint64 limit) {
     if (info.isSymLink() || !info.isFile() || info.size() > limit || !file.open(QIODevice::ReadOnly))
         return {};
     return file.readAll();
+}
+
+void limitFiles(QProcess *process) {
+    process->setChildProcessModifier([] {
+        const rlimit limit{rlim_t(largestPart), rlim_t(largestPart)};
+        setrlimit(RLIMIT_FSIZE, &limit);
+        // Goes on with the next file instead of ending here.
+        std::signal(SIGXFSZ, SIG_IGN);
+    });
+}
+
+bool holdTooMuch(const QString &folder) {
+    qint64 size = 0;
+    int count = 0;
+    QDirIterator it(folder, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        size += it.nextFileInfo().size();
+        if (size > mostParts || ++count > mostPartFiles)
+            return true;
+    }
+    return false;
+}
+
+void waitFor(QProcess *process, const QString &folder, const QDeadlineTimer &deadline) {
+    while (!process->waitForFinished(50) && process->state() != QProcess::NotRunning) {
+        if (deadline.hasExpired() || holdTooMuch(folder)) {
+            process->kill();
+            process->waitForFinished(1000);
+            return;
+        }
+    }
 }
 
 QString plain(const QString &text, int longest) {
@@ -239,6 +267,32 @@ QString AppImage::sourceOf(const QString &address, const QString &fileName) {
     return "repositories/" + match.captured(1) + '|' + plain(name.isEmpty() ? fileName : name);
 }
 
+// Only releases, which nobody but the maker can add to. Elsewhere in a project
+// there can be files of others, such as those in a comment or a fork.
+QString AppImage::originOf(const QString &address) {
+    static const QRegularExpression release("^/([A-Za-z0-9_][A-Za-z0-9._-]*)/[^/]+/releases/(?:latest/)?download/.");
+    static const QRegularExpression gitlab("^/([A-Za-z0-9_][A-Za-z0-9._-]*)/(?:(?!-/)[^/]+/)+-/releases/[^/]+/downloads/.");
+    static const QRegularExpression sourceforge("^/projects?/([A-Za-z0-9][A-Za-z0-9._-]*)/.");
+    static const QRegularExpression storage("^/github-production-release-asset[^/]*/(\\d+)/");
+    const QUrl url(address);
+    const QString host = url.host();
+    if (url.scheme() != "https")
+        return host;
+    const auto with = [&](const QString &site, const QRegularExpression &path, const QString &between = "/") {
+        const auto match = path.match(url.path());
+        return match.hasMatch() ? site + between + match.captured(1) : host;
+    };
+    if (host == "github.com" || host == "codeberg.org")
+        return with(host, release);
+    if (host == "gitlab.com")
+        return with(host, gitlab);
+    if (host == "sourceforge.net" || host.endsWith(".sourceforge.net"))
+        return with("sourceforge.net", sourceforge);
+    if (host.endsWith(".githubusercontent.com"))
+        return with("github.com", storage, ", project ");
+    return host;
+}
+
 AppImage AppImage::read(const QString &path, const QString &unsquashfs, const QString &chosen) {
     AppImage app;
     const QFileInfo info(path);
@@ -246,7 +300,7 @@ AppImage AppImage::read(const QString &path, const QString &unsquashfs, const QS
     app.size = info.size();
     app.name = nameFromFile(path);
     const QString address = addressOf(path);
-    app.origin = QUrl(address).host();
+    app.origin = originOf(address);
     app.source = sourceOf(address, info.fileName());
 
     QFile file(path);

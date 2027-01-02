@@ -127,6 +127,7 @@ void Backend::addToSeveral(const AppImage &app) {
         note = tr("This app is in the list already.");
     else if (!other.isEmpty())
         note = app.origin.isEmpty() ? tr("Careful: it is not known where this is from. The one you have came from %1.").arg(other)
+            : app.origin == other   ? tr("Careful: anyone can put files on %1, and this may be from another maker than the one you have. Replace it only if you know why.").arg(other)
                                     : tr("Careful: this is from %1, but the one you have came from %2. Replace it only if you know why.").arg(app.origin, other);
     else if (m_library.has(app))
         note = app.origin.isEmpty() ? tr("Replaces the one you have. It is not known where this came from.")

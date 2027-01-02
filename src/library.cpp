@@ -11,6 +11,7 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QStorageInfo>
@@ -93,23 +94,73 @@ QString Library::linksPath(const QString &id) const {
     return m_data + "/applications/" + prefix + id + ".links.desktop";
 }
 
+namespace {
+
+// Each name in front of these belongs to somebody else.
+bool givesOutNames(const QString &site) {
+    static const QSet<QString> sites{"amazonaws.com", "azurewebsites.net", "blogspot.com", "cloudfront.net", "codeberg.page",
+                                     "firebaseapp.com", "fly.dev", "github.io", "gitlab.io", "herokuapp.com", "neocities.org",
+                                     "netlify.app", "onrender.com", "pages.dev", "r2.dev", "surge.sh", "vercel.app", "web.app",
+                                     "windows.net", "wordpress.com", "workers.dev"};
+    return sites.contains(site);
+}
+
+QString siteOf(const QString &host) {
+    const QStringList parts = host.toLower().split('.', Qt::SkipEmptyParts);
+    // example.co.uk has a part more than example.com.
+    const int count = parts.size() > 2 && parts.last().size() == 2 && parts.at(parts.size() - 2).size() <= 3 ? 3 : 2;
+    const QString name = parts.mid(qMax<qsizetype>(0, parts.size() - count)).join('.');
+    if (givesOutNames(name))
+        return parts.join('.');
+    return name == "githubusercontent.com" ? QString("github.com") : name;
+}
+
+// Places where anyone can put files, at the same address.
+bool isShared(const QString &host) {
+    static const QSet<QString> sites{"archive.org", "backblazeb2.com", "bitbucket.org", "codeberg.org", "digitaloceanspaces.com",
+                                     "discord.com", "discordapp.com", "discordapp.net", "dropbox.com", "dropboxusercontent.com",
+                                     "gitee.com", "github.com", "gitlab.com", "googleapis.com", "googleusercontent.com",
+                                     "mediafire.com", "mega.nz", "pling.com", "sharepoint.com", "sourceforge.net"};
+    static const QRegularExpression others("^((drive|docs)\\.google\\.com|onedrive\\.live\\.com|s3([.-].*)?\\.amazonaws\\.com)$");
+    return sites.contains(siteOf(host)) || others.match(host.toLower()).hasMatch();
+}
+
+QString hostOf(const QString &origin) {
+    return origin.section('/', 0, 0).section(',', 0, 0);
+}
+
+// An older Dropwell wrote down only the site, but also the project.
+QString withMaker(const QString &origin, const QString &source) {
+    if (origin != hostOf(origin) || siteOf(origin) != "github.com")
+        return origin;
+    const QString project = source.section('|', 0, 0);
+    if (project.startsWith("repos/"))
+        return "github.com/" + project.section('/', 1, 1);
+    return project.startsWith("repositories/") ? "github.com, project " + project.section('/', 1, 1) : origin;
+}
+
+} // namespace
+
 bool Library::sameSite(const QString &one, const QString &other) {
-    const auto site = [](const QString &host) {
-        const QStringList parts = host.toLower().split('.', Qt::SkipEmptyParts);
-        // example.co.uk has a part more than example.com.
-        const int count = parts.size() > 2 && parts.last().size() == 2 && parts.at(parts.size() - 2).size() <= 3 ? 3 : 2;
-        const QString name = parts.mid(qMax<qsizetype>(0, parts.size() - count)).join('.');
-        return name == "githubusercontent.com" ? QString("github.com") : name;
-    };
-    return site(one) == site(other);
+    return siteOf(one) == siteOf(other);
+}
+
+bool Library::sameMaker(const QString &one, const QString &other) {
+    const QString host = hostOf(one), otherHost = hostOf(other);
+    if (isShared(host) || isShared(otherHost))
+        return one != host && one.compare(other, Qt::CaseInsensitive) == 0;
+    return sameSite(host, otherHost);
 }
 
 QString Library::otherOrigin(const AppImage &app) const {
     const auto old = readEntry(entryPath(idFor(app.name)));
-    const QString origin = old.value("X-Dropwell-Origin");
-    if (origin.isEmpty() || !QFileInfo::exists(old.value(marker)) || (!app.origin.isEmpty() && sameSite(origin, app.origin)))
+    const QString source = old.value(sourceKey), origin = withMaker(old.value("X-Dropwell-Origin"), source);
+    if (origin.isEmpty() || !QFileInfo::exists(old.value(marker)))
         return {};
-    return origin;
+    const QString project = app.source.section('|', 0, 0);
+    if (!project.isEmpty() && project.compare(source.section('|', 0, 0), Qt::CaseInsensitive) == 0)
+        return {};
+    return !app.origin.isEmpty() && sameMaker(origin, withMaker(app.origin, app.source)) ? QString() : origin;
 }
 
 // xdg-open and xdg-mime can't read a path in quotes, so links and files would

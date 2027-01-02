@@ -2,6 +2,7 @@
 #include <QCryptographicHash>
 #include <QDesktopServices>
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
@@ -21,6 +22,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QtEndian>
 #include <QtTest>
 
@@ -1141,6 +1143,61 @@ private slots:
         QTEST(QImage::fromData(app.icon).width(), "icon");
     }
 
+    // Small to download, but made to fill the disk as soon as it is looked at.
+    void stopsUnpackingWhatIsFarTooMuch_data() {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<int>("count");
+        QTest::addColumn<int>("size");
+        QTest::addColumn<int>("most");
+        constexpr int mb = 1024 * 1024;
+        QTest::newRow("a large file") << "fox.tar.gz" << 1 << 200 * mb << 10 * mb;
+        QTest::newRow("a large file in a zip") << "fox.zip" << 1 << 40 * mb << 10 * mb;
+        // It is looked at now and then, so some more gets through.
+        QTest::newRow("many files") << "fox.tar.gz" << 60 << 7 * mb << 300 * mb;
+    }
+
+    void stopsUnpackingWhatIsFarTooMuch() {
+        QFETCH(QString, file);
+        QFETCH(int, count);
+        QFETCH(int, size);
+        QFETCH(int, most);
+        QTemporaryDir dir, temporary;
+        QMap<QString, QByteArray> files{{"fox/fox", program()}, {"fox/application.ini", "[App]\nName=Fox\nVersion=1.0\n"}};
+        for (int i = 0; i < count; ++i)
+            files.insert(QString("fox/share/apps/%1.png").arg(i), QByteArray(size, 0));
+        const QString path = file.endsWith(".zip") ? zipped(dir, file, files) : pack(dir, file, files);
+
+        const QByteArray before = qgetenv("TMPDIR");
+        qputenv("TMPDIR", temporary.path().toUtf8());
+        const auto back = qScopeGuard([&] { before.isNull() ? qunsetenv("TMPDIR") : qputenv("TMPDIR", before); });
+        AppImage app;
+        const std::unique_ptr<QThread> reading(QThread::create([&] { app = AppImage::read(path); }));
+        reading->start();
+        qint64 peak = 0;
+        do {
+            qint64 now = 0;
+            QDirIterator it(temporary.path(), QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+            while (it.hasNext())
+                now += it.nextFileInfo().size();
+            peak = qMax(peak, now);
+        } while (!reading->wait(2));
+        QVERIFY2(peak <= most, qPrintable(QString("It took %1 MB").arg(peak / 1024 / 1024)));
+        // The app itself is still fine.
+        QCOMPARE(int(app.problem), int(AppImage::None));
+        QCOMPARE(app.program, QString("fox"));
+        QVERIFY(QDir(temporary.path()).isEmpty());
+    }
+
+    void refusesAnEndlessList() {
+        QTemporaryDir dir;
+        const QString tar = dir.filePath("tar");
+        QVERIFY(write(tar, "#!/bin/sh\ncase $1 in -t*) yes '-rw-r--r-- 0/0 1 2027-01-01 00:00 a/b';; esac\n"));
+        QFile::setPermissions(tar, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        QCOMPARE(archive::read(pack(dir, "fox.tar.gz", {{"fox/fox", program()}}), {}, tar).problem, AppImage::Unreadable);
+        QVERIFY(write(tar, "#!/bin/sh\ncase $1 in -t*) yes | tr -d '\\n';; esac\n"));
+        QCOMPARE(archive::read(dir.filePath("fox.tar.gz"), {}, tar).problem, AppImage::Unreadable);
+    }
+
     void refusesABrokenArchive() {
         QTemporaryDir dir;
         const QByteArray whole = bytes(pack(dir, "a.tar.gz", {{"a/a", program() + noise(50000, 1)}}));
@@ -1413,6 +1470,58 @@ private slots:
             app.origin = origin;
             QCOMPARE(library.otherOrigin(app), QString("dl.fox.example"));
         }
+    }
+
+    void tellsMakersApartOnASharedSite() {
+        const auto origin = [](const char *url) { return AppImage::originOf(url); };
+        QCOMPARE(origin("https://github.com/maker/fox/releases/download/v1/Fox.tar.gz"), QString("github.com/maker"));
+        QCOMPARE(origin("https://github.com/maker/fox/releases/latest/download/Fox.tar.gz"), QString("github.com/maker"));
+        QCOMPARE(origin("https://release-assets.githubusercontent.com/github-production-release-asset/5788/45ac-74?sp=r"),
+                 QString("github.com, project 5788"));
+        QCOMPARE(origin("https://gitlab.com/maker/group/fox/-/releases/v1/downloads/Fox.tar.gz"), QString("gitlab.com/maker"));
+        QCOMPARE(origin("https://downloads.sourceforge.net/project/fox/Fox.tar.gz"), QString("sourceforge.net/fox"));
+        QCOMPARE(origin("https://sourceforge.net/projects/fox/files/Fox.tar.gz/download"), QString("sourceforge.net/fox"));
+        QCOMPARE(origin("https://dl.fox.example/Fox.tar.gz"), QString("dl.fox.example"));
+        QCOMPARE(origin(""), QString());
+        // Others can put files at these addresses, in a fork or a comment.
+        QCOMPARE(origin("https://github.com/maker/fox/raw/0123abcd/Fox.tar.gz"), QString("github.com"));
+        QCOMPARE(origin("https://github.com/maker/fox/files/12/Fox.tar.gz"), QString("github.com"));
+        QCOMPARE(origin("https://github.com/../maker/releases/download/v1/Fox"), QString("github.com"));
+        QCOMPARE(origin("http://github.com/maker/fox/releases/download/v1/Fox.tar.gz"), QString("github.com"));
+        QCOMPARE(origin("https://gitlab.com/maker/fox/-/raw/x/-/releases/v1/downloads/Fox.tar.gz"), QString("gitlab.com"));
+
+        QVERIFY(Library::sameMaker("github.com/maker", "github.com/Maker"));
+        QVERIFY(!Library::sameMaker("github.com/maker", "github.com/evil"));
+        QVERIFY(!Library::sameMaker("github.com", "github.com"));
+        QVERIFY(!Library::sameMaker("github.com, project 1", "github.com, project 2"));
+        QVERIFY(!Library::sameMaker("raw.githubusercontent.com", "github.com"));
+        QVERIFY(!Library::sameMaker("maker.github.io", "evil.github.io"));
+        QVERIFY(!Library::sameMaker("s3.amazonaws.com", "s3.amazonaws.com"));
+        QVERIFY(!Library::sameMaker("dl.google.com", "drive.google.com"));
+        QVERIFY(Library::sameMaker("maker.github.io", "maker.github.io"));
+        QVERIFY(Library::sameMaker("dl.fox.example", "www.fox.example"));
+
+        QTemporaryDir dir;
+        const OwnData own(dir.filePath("data"));
+        const Library library(dir.filePath("Applications"), dir.filePath("data"));
+        AppImage app = AppImage::read(pack(dir, "Fox.tar.gz", {{"Fox/fox", program()}}));
+        const auto from = [&](const char *origin, const char *source) {
+            app.origin = origin;
+            app.source = source;
+            return library.otherOrigin(app);
+        };
+        // As an older Dropwell wrote it down.
+        from("github.com", "repos/maker/fox|Fox.tar.gz");
+        QCOMPARE(library.install(app, true), QString());
+        QCOMPARE(from("github.com/maker", "repos/maker/fox|Fox-2.tar.gz"), QString());
+        QCOMPARE(from("github.com/maker", "repos/maker/other|Fox.tar.gz"), QString());
+        QCOMPARE(from("github.com/evil", "repos/evil/fox|Fox.tar.gz"), QString("github.com/maker"));
+        QCOMPARE(from("github.com", ""), QString("github.com/maker"));
+        // After an update the address can be written in the other way.
+        from("github.com/maker", "repositories/5788|Fox.tar.gz");
+        QCOMPARE(library.install(app, true), QString());
+        QCOMPARE(from("github.com, project 5788", "repositories/5788|Fox.tar.gz"), QString());
+        QCOMPARE(from("github.com, project 66", "repositories/66|Fox.tar.gz"), QString("github.com/maker"));
     }
 
     void keepsNoSecondCopyOfTheSameVersion() {

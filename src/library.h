@@ -39,9 +39,11 @@ public:
     QString folder() const { return m_applications; }
     QList<Entry> entries() const;
     bool has(const AppImage &app) const;
-    // The site that the app already here came from, when this one is from elsewhere.
+    // Where the app already here came from, unless this one is from the same maker.
     QString otherOrigin(const AppImage &app) const;
     static bool sameSite(const QString &one, const QString &other);
+    // Takes what AppImage::originOf gives. False as well when it can't be told.
+    static bool sameMaker(const QString &one, const QString &other);
     // These return what went wrong, or an empty text.
     QString install(const AppImage &app, bool oldFuseHere) const;
     // Reads an app again that has changed. False when that isn't possible (yet).
