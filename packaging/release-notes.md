@@ -6,12 +6,13 @@ password. The [manual](https://github.com/nuel34/dropwell#readme) tells how it w
 
 ## New in this version
 
-- When GitHub gives no proper answer about a newer Dropwell, Dropwell asks again the next time you
-  open it, and not only a day later.
-- Press **D** to open the download page when a newer Dropwell is out.
-- Switching off **Look for updates** also ends a look that is under way.
+This is a security update, so please install it.
 
-Dropwell 0.1.0 doesn't tell about new versions yet. From 0.2.0 on, it does.
+- **Another maker under the same website:** anyone can put files on GitHub, GitLab, Codeberg or
+  SourceForge. Dropwell now tells the makers there apart, and warns you before an app from one of them
+  replaces an app from another. Before, it only compared the website.
+- **Harmful archives:** a small file could fill the memory or the disk as soon as it was opened.
+  Dropwell now stops when looking into a file takes far too much.
 
 To update, install the new file as below. Your apps stay as they are.
 
